@@ -1,0 +1,502 @@
+[
+  {
+    "name": "minimal-run",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "$CWD",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "blesbok",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0,
+      "offline_test": false,
+      "live_links": false
+    }
+  },
+  {
+    "name": "minimal-prepare-coordinator",
+    "argv": [
+      "prepare-coordinator",
+      "--instruction-snapshot",
+      "fixture-instruction-snapshot",
+      "--target-directory",
+      "fixture-target-directory",
+      "--role",
+      "fixture-role",
+      "--state-root",
+      "fixture-state-root",
+      "--sassaby-root",
+      "fixture-sassaby-root",
+      "--ready-file",
+      "fixture-ready-file"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "prepare-coordinator",
+      "instruction_snapshot": "fixture-instruction-snapshot",
+      "target_directory": "fixture-target-directory",
+      "role": "fixture-role",
+      "state_root": "fixture-state-root",
+      "sassaby_root": "fixture-sassaby-root",
+      "ready_file": "fixture-ready-file"
+    }
+  },
+  {
+    "name": "minimal-capture",
+    "argv": [
+      "capture",
+      "--state-root",
+      "fixture-state-root",
+      "--sassaby-root",
+      "fixture-sassaby-root",
+      "--role",
+      "fixture-role",
+      "--gateway-ready-file",
+      "fixture-gateway-ready-file",
+      "--ready-file",
+      "fixture-ready-file",
+      "--opencode-ready-file",
+      "fixture-opencode-ready-file",
+      "--instruction-snapshot",
+      "fixture-instruction-snapshot",
+      "--parent-pid",
+      "123"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "capture",
+      "state_root": "fixture-state-root",
+      "sassaby_root": "fixture-sassaby-root",
+      "role": "fixture-role",
+      "gateway_ready_file": "fixture-gateway-ready-file",
+      "ready_file": "fixture-ready-file",
+      "opencode_ready_file": "fixture-opencode-ready-file",
+      "parent_pid": 123,
+      "capture_root": [],
+      "capture_inputs": null,
+      "instruction_snapshot": "fixture-instruction-snapshot"
+    }
+  },
+  {
+    "name": "minimal-replay",
+    "argv": [
+      "replay",
+      "--run-dir",
+      "fixture-run",
+      "--sassaby-root",
+      "fixture-registry"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "replay",
+      "run_dir": "fixture-run",
+      "sassaby_root": "fixture-registry"
+    }
+  },
+  {
+    "name": "minimal-collect",
+    "argv": [
+      "collect",
+      "--run-dir",
+      "fixture-run",
+      "--sassaby-root",
+      "fixture-registry",
+      "--opencode-url",
+      "http://127.0.0.1:1",
+      "--port",
+      "1234"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "collect",
+      "run_dir": "fixture-run",
+      "sassaby_root": "fixture-registry",
+      "opencode_url": "http://127.0.0.1:1",
+      "port": 1234,
+      "capture_root": [],
+      "redact_env": ""
+    }
+  },
+  {
+    "name": "missing-run",
+    "argv": [
+      "run"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "missing-prepare-coordinator",
+    "argv": [
+      "prepare-coordinator"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "missing-capture",
+    "argv": [
+      "capture"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "missing-replay",
+    "argv": [
+      "replay"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "missing-collect",
+    "argv": [
+      "collect"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "repeated-capture-roots",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--capture-root",
+      "first",
+      "--capture-root",
+      "second"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "$CWD",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "blesbok",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [
+        "first",
+        "second"
+      ],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0,
+      "offline_test": false,
+      "live_links": false
+    }
+  },
+  {
+    "name": "fractional-duration",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--duration",
+      "0.25"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "$CWD",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "blesbok",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0.25,
+      "offline_test": false,
+      "live_links": false
+    }
+  },
+  {
+    "name": "invalid-duration",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--duration",
+      "duration"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "invalid-provider",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--provider-id",
+      "unknown"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "modelrouter",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--provider-id",
+      "modelrouter"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "$CWD",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "modelrouter",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0,
+      "offline_test": false,
+      "live_links": false
+    }
+  },
+  {
+    "name": "unknown-command",
+    "argv": [
+      "invalid"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "unknown-flag",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--unknown-flag"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "explicit-bools",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--offline-test",
+      "--live-links"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "$CWD",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "blesbok",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0,
+      "offline_test": true,
+      "live_links": true
+    }
+  },
+  {
+    "name": "integer-parent",
+    "argv": [
+      "capture",
+      "--state-root",
+      "fixture-state-root",
+      "--sassaby-root",
+      "fixture-sassaby-root",
+      "--role",
+      "fixture-role",
+      "--gateway-ready-file",
+      "fixture-gateway-ready-file",
+      "--ready-file",
+      "fixture-ready-file",
+      "--opencode-ready-file",
+      "fixture-opencode-ready-file",
+      "--instruction-snapshot",
+      "fixture-instruction-snapshot",
+      "--parent-pid",
+      "123",
+      "--parent-pid",
+      "not-an-int"
+    ],
+    "exit": 2,
+    "parsed": null
+  },
+  {
+    "name": "duplicate-scalar",
+    "argv": [
+      "run",
+      "--config",
+      "fixture-config",
+      "--instructions",
+      "fixture-manifest",
+      "--state-root",
+      "fixture-state",
+      "--sassaby-root",
+      "fixture-registry",
+      "--cwd",
+      "first",
+      "--cwd",
+      "second"
+    ],
+    "exit": 0,
+    "parsed": {
+      "command": "run",
+      "config": "fixture-config",
+      "instructions": "fixture-manifest",
+      "state_root": "fixture-state",
+      "sassaby_root": "fixture-registry",
+      "cwd": "second",
+      "tmpdir": null,
+      "opencode": "opencode",
+      "blesbok": "blesbok",
+      "provider_id": "blesbok",
+      "mcp_config": null,
+      "parent_pid": 0,
+      "report": null,
+      "attribution_issue": 0,
+      "attribution_entry_point": "",
+      "attribution_work_path": "",
+      "attribution_run_id": "",
+      "permissions": null,
+      "redact_env": "",
+      "capture_root": [],
+      "prompt_file": null,
+      "ready_file": null,
+      "duration": 0,
+      "offline_test": false,
+      "live_links": false
+    }
+  }
+]

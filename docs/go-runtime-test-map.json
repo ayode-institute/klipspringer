@@ -1,0 +1,550 @@
+[
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_idle_stream_survives_and_shutdown_interrupts_it",
+    "newPackage": [
+      "internal/collector"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestIdleSSEContinuesAndShutdownCancelsStream"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_stream_eof_is_reported_as_a_gap",
+    "newPackage": [
+      "internal/collector"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestPrematureSSEEndRecordsExplicitGap"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_attachment_and_large_event_resolvable_from_registry",
+    "newPackage": [
+      "internal/journal",
+      "internal/publication"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedJournalEndToEndReferencesAndRepair",
+      "TestBoundedPackingRolloverAndRedaction",
+      "TestAttachmentRetryDoesNotAllocateAgain"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_context_history_reads_each_attachment_once_per_event",
+    "newPackage": [
+      "internal/capture"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestContextHistoryReadsAttachmentOncePerEvent"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_exact_external_file_does_not_grant_parent_or_symlink",
+    "newPackage": [
+      "internal/artifact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestExactFileGrantDoesNotGrantItsParent"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_exact_input_symlink_before_initialization_is_refused",
+    "newPackage": [
+      "internal/artifact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestExactInputSymlinkBeforeInitializationRefused"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_capture_progress.py",
+    "test": "test_exact_input_parent_swap_during_open_is_refused",
+    "newPackage": [
+      "internal/artifact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestExactInputParentSwapDuringInitializationRefused"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_coordinator.py",
+    "test": "test_existing_store_layout_and_exact_disk_snapshot",
+    "newPackage": [
+      "internal/runstore"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedRunHierarchyAndExactInstructionBinding"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_coordinator.py",
+    "test": "test_projection_failure_never_publishes_readiness",
+    "newPackage": [
+      "internal/app"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestPrepareProjectionFailureNeverPublishesReadiness"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_coordinator.py",
+    "test": "test_snapshot_integrity_and_exact_inventory",
+    "newPackage": [
+      "internal/instructions"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestExactSnapshotAndSourceProvenanceOnly",
+      "TestSnapshotMismatchRefusesWithValidTwin"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_coordinator.py",
+    "test": "test_state_cannot_be_inside_target",
+    "newPackage": [
+      "internal/app"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestPrepareRefusesTargetStateAndExtraInstructions"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_replay_restart_dedup_and_large_payload",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestBoundedPackingRolloverAndRedaction",
+      "TestRestartReplaysProjectionFailureWithoutRawDuplication"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_structured_payload_redaction_preserves_json_and_replay",
+    "newPackage": [
+      "internal/journal",
+      "internal/redact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestStructuredSecretsPreserveUsageAndExactNumbers",
+      "TestSnapshotExactlyOnceRedactionAndRestart"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_unchanged_large_payload_redaction_flag",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestUnchangedPayloadBytesAndDigestPreserved"
+    ],
+    "newFormatNote": "Format 3 has no legacy redacted flag; unchanged payload bytes, length and digest are verified.",
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_json_projection_failure_retains_safe_parse_location",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMalformedStructuredEventRefusesBeforePersistence"
+    ],
+    "newFormatNote": "Structured JSON is validated before persistence; malformed input refuses with no fabricated raw or registry record. Legacy data_json parse-location metadata is not migrated.",
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_event_identity_includes_kind_after_restart",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestEventIdentityIncludesKindAfterRestart"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_mount_loss_preserves_raw_without_projection",
+    "newPackage": [
+      "internal/publication",
+      "internal/runstore"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedDetachRefusesWithoutBackingWrite",
+      "TestMountedRunHierarchyAndExactInstructionBinding"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_projection_failure_is_raw_recoverable",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestRawBeforeProjectionAndIdempotentRepair"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_raw_failure_stops_capture",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestParentReplacementCannotAcknowledge"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_corrupt_or_missing_payload_refuses_replay",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestTornOrCorruptRawRefusesBeforeProjection",
+      "TestAttachmentCorruptionRefusesReplayAndRestart"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_active_lock",
+    "newPackage": [
+      "internal/owned"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestExclusiveWriterAndLockSymlinkRefusal"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_attachment_complete_and_boundary",
+    "newPackage": [
+      "internal/artifact",
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestAttachmentRetryDoesNotAllocateAgain",
+      "TestRootGrantRefusesSymlinkFIFOAndOversize"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_identity_and_name",
+    "newPackage": [
+      "internal/owned",
+      "internal/runstore"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestIdentityMismatchAndExactProcess",
+      "TestMountedRunHierarchyAndExactInstructionBinding"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_redaction_preserves_usage",
+    "newPackage": [
+      "internal/redact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestStructuredSecretsPreserveUsageAndExactNumbers"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_encoded_attachment_and_json_body_redaction",
+    "newPackage": [
+      "internal/redact"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestKnownSecretEncodingVariants",
+      "TestNestedJSONRedactionKeepsValidJSON",
+      "TestDataURIIsNotMisclassifiedAsSSE"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_core.py",
+    "test": "test_attachment_corruption_refuses_replay",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestAttachmentCorruptionRefusesReplayAndRestart"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_headers.py",
+    "test": "test_public_headers",
+    "newPackage": [
+      "internal/sourcecheck"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestPublicHeaders"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_http.py",
+    "test": "test_close_cancels_incomplete_request",
+    "newPackage": [
+      "internal/collector"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestPartialHTTPBodyIsBoundedAndNoEventAcknowledged"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_http.py",
+    "test": "test_acknowledgement_retry_restart_and_cursor",
+    "newPackage": [
+      "internal/app",
+      "internal/collector"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestAcknowledgementRequiresPersistenceAndExactEnvelope",
+      "TestCompiledCaptureAndCollectPreserveExternalRuntime"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_process.py",
+    "test": "test_parent_death_terminates_child_and_grandchild_only",
+    "newPackage": [
+      "internal/guardian"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestGuardianContainsAbnormalParentDeath",
+      "TestGuardianContainsGrandchildAfterChildExit"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_ten_thousand_events_chunks_and_restart",
+    "newPackage": [
+      "internal/publication"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedTenThousandStorageMeasurement"
+    ],
+    "evidenceCommand": "KLIP_STORAGE_MEASURE=1 go test -count=1 -run TestMountedTenThousandStorageMeasurement ./internal/publication"
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_ranges_changed_missing_symlink_and_incomplete",
+    "newPackage": [
+      "internal/artifact",
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestTornOrCorruptRawRefusesBeforeProjection",
+      "TestRootGrantRefusesSymlinkFIFOAndOversize"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_interrupted_replay_is_idempotent_and_legacy_is_unchanged",
+    "newPackage": [
+      "internal/journal",
+      "internal/publication"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": "legacy hash/format preservation portion excluded; interrupted replay and untouched prior captures still required",
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedBatchReplayRefusesConflictsAndRepairsMissingSuffix",
+      "TestUnsupportedHistoryIsUntouched"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_registry_path_range_and_identity_checks",
+    "newPackage": [
+      "internal/artifact",
+      "internal/publication"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestMountedJournalEndToEndReferencesAndRepair",
+      "TestExactFileGrantDoesNotGrantItsParent"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_structural_history_removals_types_and_path_refusals",
+    "newPackage": [
+      "internal/snapshot"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestFullAndIncrementalExactJSON",
+      "TestOperationsRefuseMalformedPathsAndActions"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_raw_replay_refuses_missing_snapshot_predecessor",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestRawReplayRefusesMissingSnapshotPredecessor"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_growing_history_reconstructs_after_restart_and_detects_gaps",
+    "newPackage": [
+      "internal/capture",
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent new-format behavior and negative controls",
+    "legacyScopeNote": null,
+    "status": "verified on 2026-11-29; see VALIDATION.md",
+    "goTests": [
+      "TestSnapshotExactlyOnceRedactionAndRestart",
+      "TestReconciliationRestoresHistoryAndShellCursor"
+    ],
+    "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  }
+]

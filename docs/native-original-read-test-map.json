@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "scope": "New managed native file access; existing 37 Go runtime obligations remain in go-runtime-test-map.json unchanged.",
+  "obligations": [
+    {
+      "behavior": "Original long-line Unicode streaming and response bounds",
+      "tests": [
+        "internal/readtool:TestOriginalLongLineContinuations",
+        "internal/readtool:TestMultiMegabyteLineFirstMiddleTail",
+        "internal/readtool:TestEmptyBOMCRLFAndInvalidText"
+      ]
+    },
+    {
+      "behavior": "Exact external evidence and immutable file generations",
+      "tests": [
+        "internal/readtool:TestExactExternalGrantAndGeneration",
+        "internal/readtool:TestOriginalFileBoundaryRefusals",
+        "reviewgate/coordinator:TestRepositoryExactExternalGrantAndFrozenGeneration"
+      ]
+    },
+    {
+      "behavior": "Sorted bounded directory discovery with mutation and escape refusal",
+      "tests": [
+        "internal/readtool:TestDirectoryPagesAreSortedCompleteAndBounded",
+        "internal/readtool:TestDirectoryDiscoveryRefusesEscapesAndChangedGeneration",
+        "internal/readtool:TestDirectoryLongNamesRespectCompleteResponseBound"
+      ]
+    },
+    {
+      "behavior": "Typed original authority and authored restrictions",
+      "tests": [
+        "reviewgate/coordinator:TestRepositoryPolicyForwardsCompleteAuthoredRestrictions",
+        "reviewgate/coordinator:TestRepositoryPolicyCarriesOriginalCredentialChildren",
+        "reviewgate/coordinator:TestRepositoryPolicyDocumentIsVersionedAndBounded",
+        "internal/readtool:TestPolicyRestrictionsAndNativeWildcards"
+      ]
+    },
+    {
+      "behavior": "Publication before content, authentication and sticky refusal",
+      "tests": [
+        "internal/collector:TestOriginalReadPublicationBeforeContent"
+      ]
+    },
+    {
+      "behavior": "Large manifest without bundles and exact patch staging",
+      "tests": [
+        "reviewgate/coordinator:TestOriginalReadManifestBeyondBuiltinGrantLimit",
+        "reviewgate/coordinator:TestOriginalReviewDocumentPreservesLongPatchBytes",
+        "reviewgate/coordinator:TestBoundRawNULPatchPreservesBytesAndRefusesTextAdmission"
+      ]
+    },
+    {
+      "behavior": "Observed pieces versus whole-line coverage and Git-head binding",
+      "tests": [
+        "reviewgate/coordinator:TestRepositoryPartialSegmentIsObservationNotCoverage",
+        "reviewgate/coordinator:TestRepositoryContinuationChainCompletesOnlyAfterEveryPart",
+        "reviewgate/coordinator:TestRepositoryHeadBindingStreamsLargeLineAndSelectedSegments",
+        "reviewgate/coordinator:TestRepositoryStreamedBlobPreservesCheckoutFilters",
+        "reviewgate/coordinator:TestRepositoryObservationOfUntrackedOrModifiedPathIsRefused"
+      ]
+    },
+    {
+      "behavior": "Production native tool integration with synthetic inference only",
+      "tests": [
+        "reviewgate/coordinator:TestRealRuntimeOriginalLongLineRead"
+      ],
+      "requirements": [
+        "OpenCode 2.4.2",
+        "compiled Go capture",
+        "disposable Sassaby mount",
+        "PROBE_OPENCODE_BIN, PROBE_KLIP_BINARY, PROBE_SASSABY_MOUNT, PROBE_KLIP_STATE"
+      ]
+    },
+    {
+      "behavior": "Read-only observation recovery and meaningful live progress",
+      "tests": [
+        "reviewgate/coordinator:TestRealRuntimeVisibleTextKeepsInactivityAlive",
+        "reviewgate/coordinator:TestGatewayContextMixedToolsPreserveIdentityAndRefusals"
+      ],
+      "note": "The negative live-progress control disables both live text and independent gateway progress; a working gateway counter must not be mistaken for a failed negative control."
+    },
+    {
+      "behavior": "Deep original evidence paths retain primary and pair membership without acquiring builtin wildcard grants",
+      "tests": [
+        "reviewgate/coordinator:TestOriginalDeepPathsPrimaryAndPairAdmission",
+        "reviewgate/coordinator:TestOriginalDeepPathsKeepMetadataProtection",
+        "reviewgate/coordinator:TestRealRuntimeOriginalLongLineRead"
+      ],
+      "note": "The real runtime fixture reads a deep external original through repo_read; unbound targets, symlinks and nonregular inputs remain refused."
+    }
+  ]
+}

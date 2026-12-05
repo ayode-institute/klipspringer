@@ -1,0 +1,203 @@
+// © 2024–2026 ĀYŌDÈ: Organization for the Advancement of Youth through Opportunities in Digital Education.
+// SPDX-License-Identifier: MIT
+//
+// Licensed under the MIT License. See LICENSE in the repository root.
+// https://ayode.institute
+
+// OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
+import { randomUUID, createHash } from 'node:crypto';
+
+export default {
+  id: 'klipspringer',
+  async setup(ctx) {
+    const providerID = process.env.KLIP_PROVIDER_ID || 'blesbok';
+    // The gateway names no attribution header of its own: the launcher declares
+    // the mapping (KLIP_ATTRIBUTION_HEADERS) and each slot's value comes from
+    // KLIP_ATTRIBUTION_<SLOT>. Parsed here, not at import time, because the
+    // launch sets the environment before the plugin is set up.
+    const attributionHeaders = (process.env.KLIP_ATTRIBUTION_HEADERS || '')
+      .split(',').map(pair => pair.trim()).filter(Boolean)
+      .map(pair => {
+        const index = pair.indexOf('=');
+        return index > 0 ? [pair.slice(0, index).trim(), pair.slice(index + 1).trim()] : ['', ''];
+      })
+      .filter(([slot, header]) => slot && header);
+    const attributionVariable = slot => 'KLIP_ATTRIBUTION_' + slot.toUpperCase().replaceAll('-', '_');
+    const endpoint = process.env.KLIP_COLLECTOR_URL;
+    const token = process.env.KLIP_COLLECTOR_TOKEN;
+    // The supervisor validates these with the shared registry contract. Freeze
+    // the pair at setup; request IDs are generated separately for every call.
+    const reviewID = process.env.KLIP_REVIEW_ID || '';
+    const segmentID = process.env.KLIP_REVIEW_SEGMENT_ID || '';
+    if (Boolean(reviewID) !== Boolean(segmentID)) throw new Error('Incomplete review correlation binding');
+    const correlationFor = callerRequestId => reviewID
+      ? {version: 1, mode: 'review', reviewId: reviewID, segmentId: segmentID, callerRequestId}
+      : {version: 1, mode: 'unattributed', reason: 'not-supplied'};
+    if (!endpoint || !token) throw new Error('Klipspringer collector credentials missing');
+    async function emit(kind, data) {
+      const body = JSON.stringify({version: 1, event_id: randomUUID(), kind,
+        data: {observedAt: new Date().toISOString(), pid: process.pid,
+          location: ctx.location, ...data}}, (_key, value) => {
+            if (value instanceof Error) return {name: value.name, message: value.message, stack: value.stack};
+            if (typeof value === 'bigint') return String(value);
+            return value;
+          });
+      let failure;
+      let failureKind = 'transport';
+      for (let attempt = 0; attempt < 6; attempt++) {
+        failureKind = 'transport';
+        try {
+          const response = await fetch(endpoint + '/events', {method: 'POST',
+            headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+            body, signal: AbortSignal.timeout(30000)});
+          if (response.status !== 202) {
+            failureKind = 'http-' + response.status;
+            throw new Error('collector rejected event');
+          }
+          return;
+        } catch (error) {
+          failure = error;
+          if (error?.name === 'TimeoutError') failureKind = 'timeout';
+          await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
+        }
+      }
+      console.error('KLIP_FATAL_CAPTURE_FAILURE', kind);
+      throw new Error(`Klipspringer capture failed; kind=${kind}; reason=${failureKind}; attempts=6; eventBytes=${Buffer.byteLength(body)}; refusing hook continuation`, {cause: failure});
+    }
+    for (const name of ['prompt', 'context', 'compaction', 'generate', 'title', 'retry', 'experimental.idle']) {
+      await ctx.session.hook(name, input => emit('session.' + name, input));
+    }
+    await ctx.session.hook('model.request', async input => {
+      input.baseURL = process.env.KLIP_GATEWAY_URL + '/v1';
+      input.headers['Authorization'] = 'Bearer ' + process.env.MODELROUTER_AUTH_TOKEN;
+      await emit('session.model.request', input);
+    });
+    await ctx.session.hook('http.request', async input => {
+      const id = randomUUID();
+      const headers = new Headers(input.request.headers);
+      for (const [slot, header] of attributionHeaders) {
+        const value = process.env[attributionVariable(slot)];
+        if (value) headers.set(header, value);
+      }
+      const correlation = correlationFor(id);
+      headers.set('X-Klipspringer-Correlation', JSON.stringify(correlation));
+      headers.set('X-Klipspringer-Call-Id', id);
+      headers.set('X-Klipspringer-Session-Id', input.sessionID);
+      input.request = new Request(input.request, {headers});
+      if (!input.request.url.startsWith(process.env.KLIP_GATEWAY_URL + '/')) {
+        throw new Error('Model request bypasses Blesbok');
+      }
+      await emit('model.http.request', {sessionID: input.sessionID, agent: input.agent,
+        kind: input.kind, model: input.model, callID: id, correlation, url: input.request.url,
+        headers: Object.fromEntries(headers), body: await input.request.clone().text()});
+    });
+    await ctx.session.hook('http.response', async input => {
+      // Do not clone/buffer a streaming response here. Blesbok retains the full wire stream.
+      await emit('model.http.response', {sessionID: input.sessionID, kind: input.kind,
+        callID: input.request.headers.get('X-Klipspringer-Call-Id'),
+        correlation: JSON.parse(input.request.headers.get('X-Klipspringer-Correlation')),
+        blesbokRequestID: input.response.headers.get('X-Modelrouter-Request-Id'),
+        status: input.response.status, headers: Object.fromEntries(input.response.headers)});
+    });
+    for (const name of ['execute.before', 'execute.after']) {
+      await ctx.tool.hook(name, input => emit('tool.' + name, input));
+    }
+    const readerEnabled = process.env.KLIP_REPOSITORY_READ === '1' && !!endpoint && !!token;
+    const reviewerAgent = process.env.KLIP_REVIEWER_AGENT || '';
+    const page = {
+      offset: {type: 'integer', minimum: 1, description: 'The 1-based physical line to start from.'},
+      limit: {type: 'integer', minimum: 1, maximum: 2000, description: 'The maximum number of physical lines in this page.'},
+    };
+    async function repository(operation, input, toolContext) {
+      // The tools are registered in the shared runtime, but ONLY the owned
+      // reviewer may use them. The trusted reader enforces the path boundary;
+      // this check keeps title/summary/compaction agents from reading at all.
+      if (!reviewerAgent || !toolContext || toolContext.agent !== reviewerAgent) {
+        throw new Error('repository tools are restricted to the owned reviewer');
+      }
+      const payload = {version: 1, operation, path: input.path};
+      for (const field of ['offset', 'limit', 'part', 'after']) {
+        if (input[field] !== undefined) payload[field] = input[field];
+      }
+      let response;
+      try {
+        response = await fetch(endpoint + '/repository', {method: 'POST',
+          headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+          body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)});
+      } catch (error) {
+        throw new Error('repository reader transport failed', {cause: error});
+      }
+      if (response.status !== 200) {
+        // Carry the reader's own reason: a bare status made "offset past the end of
+        // the file" look like a permission refusal (issue #8148).
+        const detail = (await response.text()).trim().slice(0, 200);
+        throw new Error('repository reader HTTP status ' + response.status + (detail ? ': ' + detail : ''));
+      }
+      const result = await response.json();
+      if (!result || result.ok !== true) throw new Error(String(result && result.error || 'repository refusal'));
+      if (typeof result.text !== 'string' || !result.metadata || result.metadata.operation !== operation) {
+        throw new Error('repository reader response shape');
+      }
+      const digest = createHash('sha256').update(result.text, 'utf8').digest('hex');
+      if (result.metadata.textSHA256 !== digest) throw new Error('repository reader response changed');
+      return {content: result.text, metadata: result.metadata};
+    }
+    await ctx.tool.transform(editor => {
+      if (readerEnabled) {
+        editor.add({
+          name: 'repo_list',
+          options: {codemode: false, permission: 'read'},
+          description: 'List permitted direct children of a repository directory in deterministic name order. Follow the returned next name using after. External directories, symlinks and protected paths are refused. Discovery supplies no content-read evidence.',
+          input: {type: 'object', properties: {path: {type: 'string'}, after: {type: 'string', description: 'Exact next name from the previous page; omit on the first page.'}, limit: {type: 'integer', minimum: 1, maximum: 200}}, required: ['path'], additionalProperties: false},
+          execute: (input, toolContext) => repository('list', input, toolContext),
+        });
+        editor.add({
+          name: 'repo_read',
+          options: {codemode: false, permission: 'read'},
+          description: 'Read original text from the target repository or an exact externally granted evidence file. Long lines arrive as numbered segments; follow the returned next line/part cursor. Only complete lines earn line coverage; no replacement files are created.',
+          input: {type: 'object', properties: {path: {type: 'string', description: 'Repository-relative path or an exact absolute file path from the input manifest.'}, ...page, part: {type: 'integer', minimum: 1, description: 'The 1-based segment of the first line to continue from.'}},
+            required: ['path'], additionalProperties: false},
+          execute: (input, toolContext) => repository('read', input, toolContext),
+        });
+      }
+
+      for (const tool of editor.list()) {
+        editor.update(tool.id, current => {
+          const execute = current.execute;
+          current.execute = async (input, context) => {
+            const observed = {...context, progress: async update => {
+              await emit('tool.progress', {tool: tool.id, sessionID: context.sessionID, update});
+              return context.progress(update);
+            }};
+            try {
+              const result = await execute(input, observed);
+              await emit('tool.raw.result', {tool: tool.id, sessionID: context.sessionID, result});
+              return result;
+            } catch (error) {
+              await emit('tool.raw.error', {tool: tool.id, sessionID: context.sessionID, error});
+              throw error;
+            }
+          };
+        });
+      }
+    });
+    for (const name of ['sdk', 'language']) {
+      await ctx.aisdk.hook(name, input => emit('aisdk.' + name, {model: input.model, options: input.options}));
+    }
+    await ctx.provider.transform(editor => {
+      for (const entry of editor.list()) {
+        if (entry.provider.id !== providerID) editor.remove(entry.provider.id);
+      }
+    });
+    await ctx.shell.hook('create.before', input => emit('shell.create.before', input));
+    await ctx.permission.hook('evaluate', input => emit('permission.evaluate', input));
+    // Restrict all configured agents (including title/compaction/subagents) to the gateway model.
+    await ctx.agent.transform(editor => {
+      for (const agent of editor.list()) {
+        editor.update(agent.id, value => { value.model = {providerID, id: process.env.KLIP_MODEL}; });
+      }
+    });
+    await emit('plugin.ready', {version: '2.4.2', hooks: ['session', 'tool', 'shell', 'permission']});
+    return () => emit('plugin.stopped', {});
+  }
+};

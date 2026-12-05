@@ -1,0 +1,763 @@
+// © 2024–2026 ĀYŌDÈ: Organization for the Advancement of Youth through Opportunities in Digital Education.
+// SPDX-License-Identifier: MIT
+//
+// Licensed under the MIT License. See LICENSE in the repository root.
+// https://ayode.institute
+
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/ayode-institute/klipspringer/internal/artifact"
+	"github.com/ayode-institute/klipspringer/internal/assets"
+	"github.com/ayode-institute/klipspringer/internal/capture"
+	"github.com/ayode-institute/klipspringer/internal/cli"
+	"github.com/ayode-institute/klipspringer/internal/collector"
+	"github.com/ayode-institute/klipspringer/internal/configuration"
+	"github.com/ayode-institute/klipspringer/internal/instructions"
+	"github.com/ayode-institute/klipspringer/internal/process"
+	"github.com/ayode-institute/klipspringer/internal/redact"
+	"github.com/ayode-institute/klipspringer/internal/reviewproxy"
+	"github.com/ayode-institute/klipspringer/internal/runstore"
+	"github.com/ayode-institute/klipspringer/owned"
+	"github.com/ayode-institute/klipspringer/rawjson"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const SupportedOpenCode = "2.4.2"
+
+// The gateway's record sink is this run's collector. The path is the receiver's
+// public route and the token travels as an environment NAME, so the gateway is
+// told where to post and which variable holds the credential — never the
+// credential itself.
+const (
+	blesbokEventsPath         = "/blesbok-events"
+	collectorTokenEnvironment = "KLIP_COLLECTOR_TOKEN"
+)
+
+// gatewaySinkArguments names the collector as the gateway's record sink. The
+// gateway treats the sink as optional and its failure as non-fatal, so a run
+// whose collector is not up yet still serves; the posting is retried and, if it
+// stays failed, reported through SinkError without touching the request.
+func gatewaySinkArguments(endpoint string) []string {
+	return []string{"-record-sink", endpoint + blesbokEventsPath, "-record-sink-token-env", collectorTokenEnvironment}
+}
+
+var runtimeURL = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+`)
+
+func secret(name string) (string, error) {
+	if s := os.Getenv(name); s != "" {
+		return s, nil
+	}
+	b := make([]byte, 32)
+	if _, e := rand.Read(b); e != nil {
+		return "", e
+	}
+	return hex.EncodeToString(b), nil
+}
+func number(v any) (int64, error) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, ErrOperation
+	}
+	return strconv.ParseInt(string(n), 10, 64)
+}
+
+// attributionHeaders is the slot-to-header mapping the gateway is told to read.
+// The names live here, once: blesbok holds none of them, and the plugin receives
+// the same list through KLIP_ATTRIBUTION_HEADERS rather than hard-coding names.
+var attributionHeaders = [][2]string{
+	{"issue", "X-Modelrouter-Issue"},
+	{"entry-point", "X-Modelrouter-Entry-Point"},
+	{"work-path", "X-Modelrouter-Work-Path"},
+	{"run", "X-Modelrouter-Run"},
+}
+
+// attributionHeaderMapping renders the mapping for the plugin, which reads a
+// value out of KLIP_ATTRIBUTION_<SLOT> for each declared slot.
+func attributionHeaderMapping() string {
+	pairs := make([]string, 0, len(attributionHeaders))
+	for _, header := range attributionHeaders {
+		pairs = append(pairs, header[0]+"="+header[1])
+	}
+	return strings.Join(pairs, ",")
+}
+
+// attributionHeaderArgs renders the same mapping for the gateway's argv.
+func attributionHeaderArgs(argv []string) []string {
+	for _, header := range attributionHeaders {
+		argv = append(argv, "-attribution-header", header[0]+"="+header[1])
+	}
+	return argv
+}
+
+func Run(ctx context.Context, a cli.Args) (result error) {
+	reviewID, reviewSegmentID, bindingError := reviewBinding(a)
+	if bindingError != nil {
+		return bindingError
+	}
+	if a.String("ready_file") != "" {
+		if e := clearReady(a.String("ready_file")); e != nil {
+			return e
+		}
+	}
+	workspace, e := absolute(a.String("cwd"))
+	if e != nil {
+		return e
+	}
+	if _, e = runstore.CanonicalDirectory(workspace); e != nil {
+		return e
+	}
+	state, e := absolute(a.String("state_root"))
+	if e != nil {
+		return e
+	}
+	mount, e := absolute(a.String("sassaby_root"))
+	if e != nil {
+		return e
+	}
+	inputs, e := configuration.SnapshotInputs(ctx, a)
+	if e != nil {
+		return e
+	}
+	configPath, e := absolute(a.String("config"))
+	if e != nil {
+		return e
+	}
+	configValue, e := rawjson.Decode([]byte(inputs["config"].Text))
+	cfg, configOK := configValue.(map[string]any)
+	if e != nil || !configOK {
+		return ErrOperation
+	}
+	manifestPath, e := absolute(a.String("instructions"))
+	if e != nil {
+		return e
+	}
+	manifestValue, e := rawjson.Decode([]byte(inputs["instructions"].Text))
+	manifest, manifestOK := manifestValue.(map[string]any)
+	if e != nil || !manifestOK {
+		return ErrOperation
+	}
+	role, e := stringField(manifest, "role")
+	if e != nil {
+		return e
+	}
+	providers, e := nested(cfg, "providers")
+	if e != nil {
+		return e
+	}
+	secretNames := map[string]bool{}
+	for _, name := range strings.Split(a.String("redact_env"), ",") {
+		if name != "" {
+			secretNames[name] = true
+		}
+	}
+	for key, value := range envMap() {
+		if redact.EnvironmentSecret(key, value) {
+			secretNames[key] = true
+		}
+	}
+	for _, value := range providers {
+		provider, e := mapping(value)
+		if e != nil {
+			return e
+		}
+		name, e := stringField(provider, "api_key_env")
+		if e != nil {
+			return e
+		}
+		secretNames[name] = true
+		if a.Bool("offline_test") {
+			base, e := stringField(provider, "base_url")
+			if e != nil {
+				return e
+			}
+			u, e := url.Parse(base)
+			if e != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+				return ErrOperation
+			}
+		}
+	}
+	gatewayToken, e := secret("KLIP_GATEWAY_TOKEN")
+	if e != nil {
+		return e
+	}
+	collectorToken, e := secret(collectorTokenEnvironment)
+	if e != nil {
+		return e
+	}
+	password, e := secret("KLIP_OPENCODE_PASSWORD")
+	if e != nil {
+		return e
+	}
+	secrets := []string{gatewayToken, collectorToken, password, "opencode:" + password}
+	names := []string{}
+	for name := range secretNames {
+		names = append(names, name)
+		if s := os.Getenv(name); s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	sort.Strings(names)
+	sanitizer := redact.NewRedactor(secrets)
+	defer func() {
+		if result != nil {
+			result = errors.New(string(sanitizer.Bytes([]byte(result.Error()))))
+		}
+	}()
+	run, e := runstore.Create(state, mount, role, sanitizer)
+	if e != nil {
+		return e
+	}
+	defer func() { result = errors.Join(result, run.Close()) }()
+	defer func() {
+		if result != nil {
+			_, err := run.Store.Emit("run.failed", map[string]any{"error": result.Error()}, "run.failed")
+			result = errors.Join(result, err)
+			if a.String("ready_file") != "" {
+				result = errors.Join(result, clearReady(a.String("ready_file")))
+			}
+		}
+	}()
+	configurationReference, acceptedConfiguration, e := configuration.Accept(ctx, run, a, inputs, sanitizer)
+	if e != nil {
+		return e
+	}
+	working, e := os.MkdirTemp("/dev/shm", "klipspringer-")
+	if e != nil {
+		return e
+	}
+	workingDirectory, e := owned.OpenDirectory(working)
+	if e != nil {
+		return e
+	}
+	defer func() { result = errors.Join(result, workingDirectory.RemoveTree(), workingDirectory.Close()) }()
+	frozenPaths, e := configuration.Materialize(inputs, filepath.Join(working, "inputs"))
+	if e != nil {
+		return e
+	}
+	operational := cli.Args{}
+	for key, value := range a {
+		operational[key] = value
+	}
+	for key, path := range frozenPaths {
+		operational[key] = path
+	}
+	a = operational
+	configPath, manifestPath = frozenPaths["config"], frozenPaths["instructions"]
+	nativeEnv := cleanEnv()
+	bindReviewEnvironment(nativeEnv, reviewID, reviewSegmentID)
+	scratch := a.String("tmpdir")
+	if scratch == "" {
+		scratch = filepath.Join(working, "tmp")
+		if e = owned.EnsurePrivate(scratch); e != nil {
+			return e
+		}
+	} else {
+		scratch, e = absolute(scratch)
+		if e != nil {
+			return e
+		}
+		if e = owned.PrivateDir(scratch); e != nil {
+			return e
+		}
+	}
+	nativeEnv["TMPDIR"] = scratch
+	for key, name := range map[string]string{"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache", "OPENCODE_CONFIG_DIR": "config"} {
+		path := filepath.Join(working, name)
+		if e = owned.EnsurePrivate(path); e != nil {
+			return e
+		}
+		nativeEnv[key] = path
+	}
+	for key, value := range map[string]string{"OPENCODE_DB": filepath.Join(working, "state/opencode.db"), "OPENCODE_PASSWORD": password, "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_FREE_MODELS": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"} {
+		nativeEnv[key] = value
+	}
+	version, e := command(ctx, nativeEnv, a.String("opencode"), "--version")
+	if e != nil {
+		return e
+	}
+	if strings.TrimSpace(string(version)) != "opencode v"+SupportedOpenCode {
+		return errors.New("unsupported OpenCode version")
+	}
+	if _, e = run.Store.Emit("runtime.version", map[string]any{"opencode": strings.TrimSpace(string(version))}, "runtime.version"); e != nil {
+		return e
+	}
+	gatewayEnv := map[string]string{}
+	for k, v := range nativeEnv {
+		gatewayEnv[k] = v
+	}
+	delete(gatewayEnv, "XDG_STATE_HOME")
+	if v := os.Getenv("XDG_STATE_HOME"); v != "" {
+		gatewayEnv["XDG_STATE_HOME"] = v
+	}
+	for name := range secretNames {
+		if v := os.Getenv(name); v != "" {
+			gatewayEnv[name] = v
+		}
+	}
+	resolved, e := command(ctx, gatewayEnv, a.String("blesbok"), "-config", configPath, "-resolve-choice", "-role", role, "-format", "json")
+	if e != nil {
+		return e
+	}
+	v, e := rawjson.Decode(resolved)
+	if e != nil {
+		return e
+	}
+	choice, e := mapping(v)
+	if e != nil {
+		return e
+	}
+	providerName, e := stringField(choice, "provider")
+	if e != nil {
+		return e
+	}
+	profile, e := stringField(choice, "profile")
+	if e != nil {
+		return e
+	}
+	model := role + "/" + profile
+	provider, e := mapping(providers[providerName])
+	if e != nil {
+		return e
+	}
+	models, e := nested(provider, "models")
+	if e != nil {
+		return e
+	}
+	selected, e := mapping(models[profile])
+	if e != nil {
+		return e
+	}
+	window, e := number(selected["context_window_tokens"])
+	if e != nil || window < 4 {
+		return ErrOperation
+	}
+	output := window / 4
+	if output > 8192 {
+		output = 8192
+	}
+	if _, e = run.Store.Emit("role.resolved", choice, "role.resolved"); e != nil {
+		return e
+	}
+	gatewayEnv["MODELROUTER_AUTH_TOKEN"] = gatewayToken
+	// The collector's socket is bound before the gateway starts, because the
+	// gateway's argv must carry the sink endpoint and the collector itself is
+	// only constructed once the run's capture engine exists. A bound socket
+	// still completes handshakes, so the gateway's first postings queue in the
+	// accept backlog instead of being refused.
+	sinkListener, sinkEndpoint, e := collector.Reserve()
+	if e != nil {
+		return e
+	}
+	defer func() { _ = sinkListener.Close() }()
+	// The token reaches the gateway through its environment, never argv, and
+	// names an environment variable rather than carrying a value.
+	gatewayEnv[collectorTokenEnvironment] = collectorToken
+	if a.Bool("offline_test") {
+		gatewayEnv["MODEL_CATALOG_MODE"] = "offline"
+	}
+	gatewayReady := filepath.Join(working, "gateway-ready.json")
+	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
+	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
+	runID := a.String("attribution_run_id")
+	if runID == "" {
+		runID = run.Relative
+	}
+	argv = attributionHeaderArgs(argv)
+	if a.Int("attribution_issue") != 0 {
+		if a.String("attribution_entry_point") == "" {
+			return ErrOperation
+		}
+		argv = append(argv, "-attribution-issue", strconv.FormatInt(a.Int("attribution_issue"), 10), "-attribution-entry-point", a.String("attribution_entry_point"), "-attribution-run-id", runID)
+		if a.String("attribution_work_path") != "" {
+			argv = append(argv, "-attribution-work-path", a.String("attribution_work_path"))
+		}
+	}
+	if a.String("report") != "" {
+		report, e := absolute(a.String("report"))
+		if e != nil {
+			return e
+		}
+		argv = append(argv, "-report", report)
+	}
+	self, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	processes := []*process.Process{}
+	var c *collector.Collector
+	var forwarder *reviewproxy.Server
+	var engine *capture.Engine
+	var grants *artifact.Grants
+	gatewayDir := ""
+	var removeLive func() error
+	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	// Cleanup order: stop owned native then gateway, finalize gateway projection,
+	// drain collector, remove exactly our alias, then let outer defers close state.
+	defer func() {
+		for n := len(processes) - 1; n >= 0; n-- {
+			if n == 0 && forwarder != nil {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), 25*time.Second)
+				result = errors.Join(result, forwarder.Close(closeCtx))
+				closeCancel()
+			}
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 25*time.Second)
+			result = errors.Join(result, processes[n].Stop(stopCtx))
+			stopCancel()
+		}
+		if gatewayDir != "" {
+			replayCtx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+			cmd := exec.CommandContext(replayCtx, a.String("blesbok"), "replay", "--run-dir", gatewayDir, "--sassaby-root", mount)
+			cmd.Env = envList(gatewayEnv)
+			output, e := cmd.CombinedOutput()
+			status := 0
+			if e != nil {
+				status = 1
+			}
+			_, captureErr := run.Store.Emit("blesbok.projection.replay", map[string]any{"status": json.Number(strconv.Itoa(status)), "output": string(output)}, "blesbok.projection.replay")
+			result = errors.Join(result, e, captureErr)
+			stop()
+		}
+		if c != nil {
+			closeCtx, stop := context.WithTimeout(context.Background(), 25*time.Second)
+			result = errors.Join(result, c.Close(closeCtx))
+			stop()
+		}
+		if engine != nil {
+			paths, _ := filepath.Glob(filepath.Join(working, "data/opencode/log/*.log"))
+			for n, path := range paths {
+				_, e := engine.Emit("runtime.log", map[string]any{"path": path}, "runtime-log-"+strconv.Itoa(n))
+				result = errors.Join(result, e)
+			}
+		}
+		if grants != nil {
+			result = errors.Join(result, grants.Close())
+		}
+		if removeLive != nil {
+			result = errors.Join(result, removeLive())
+		}
+		result = errors.Join(result, run.Store.Health())
+	}()
+	gatewayProcess, e := process.Start(self, "blesbok", argv, envList(gatewayEnv), workspace, run.Store)
+	if e != nil {
+		return e
+	}
+	processes = append(processes, gatewayProcess)
+	readyValue, e := waitFor(ctx, processes, func(ctx context.Context) (any, bool, error) {
+		if _, e := os.Lstat(gatewayReady); os.IsNotExist(e) {
+			return nil, false, nil
+		}
+		m, e := readMap(ctx, gatewayReady, 8<<20)
+		return m, e == nil, e
+	})
+	if e != nil {
+		return e
+	}
+	gateway, e := mapping(readyValue)
+	if e != nil {
+		return e
+	}
+	gatewayPID, e := number(gateway["pid"])
+	gatewayTicks, te := stringField(gateway, "start_ticks")
+	gatewayIdentity := gatewayProcess.Child()
+	if e != nil || te != nil || int(gatewayPID) != gatewayIdentity.PID || gatewayTicks != gatewayIdentity.TicksSinceBoot || !gatewayIdentity.Matches() {
+		return ErrOperation
+	}
+	gatewayURL, e := stringField(gateway, "url")
+	if e != nil {
+		return e
+	}
+	gatewayDir, e = stringField(gateway, "trace_dir")
+	if e != nil || !within(gatewayDir, state) {
+		return ErrOperation
+	}
+	if _, e = api(ctx, gatewayURL, "/v1/run/events", "Bearer "+gatewayToken, map[string]any{"version": 1, "event_id": "klipspringer-attached", "kind": "orchestrator_attached", "data": map[string]any{"run": run.Relative}}); e != nil {
+		return e
+	}
+	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
+		return e
+	}
+	snapshot, e := instructions.Read(filepath.Join(gatewayDir, "instructions/manifest.json"), role)
+	if e != nil {
+		return e
+	}
+	if _, e = run.CopyInstructions(snapshot); e != nil {
+		return e
+	}
+	roots := append([]string{workspace, working}, a.Strings("capture_root")...)
+	if scratch != filepath.Join(working, "tmp") {
+		roots = append(roots, scratch)
+	}
+	grants, e = artifact.Open(roots, nil)
+	if e != nil {
+		return e
+	}
+	engine, e = capture.New(lifetime, run.Store, grants, "", password)
+	if e != nil {
+		return e
+	}
+	c, e = collector.New(lifetime, engine, collectorToken, run.ID)
+	if e != nil {
+		return e
+	}
+	endpoint, e := c.Serve(sinkListener)
+	if e != nil {
+		return e
+	}
+	installation, e := assets.Install(working)
+	if e != nil {
+		return e
+	}
+	defer installation.Release()
+	forwarder, gatewayURL, e = reviewproxy.Start(gatewayURL, gatewayToken, reviewID, reviewSegmentID, run.Store)
+	if e != nil {
+		return e
+	}
+	providerID := a.String("provider_id")
+	for k, v := range map[string]string{"KLIP_COLLECTOR_URL": endpoint, collectorTokenEnvironment: collectorToken, "KLIP_GATEWAY_URL": gatewayURL, "KLIP_MODEL": model, "KLIP_PROVIDER_ID": providerID, "MODELROUTER_AUTH_TOKEN": gatewayToken} {
+		nativeEnv[k] = v
+	}
+	nativeEnv["KLIP_ATTRIBUTION_HEADERS"] = attributionHeaderMapping()
+	for k, v := range map[string]string{"ISSUE": strconv.FormatInt(a.Int("attribution_issue"), 10), "ENTRY_POINT": a.String("attribution_entry_point"), "WORK_PATH": a.String("attribution_work_path"), "RUN": runID} {
+		if v != "" && v != "0" {
+			nativeEnv["KLIP_ATTRIBUTION_"+k] = v
+		}
+	}
+	texts := []string{}
+	for _, id := range snapshot.Manifest.Order {
+		texts = append(texts, string(snapshot.Files[id]))
+	}
+	if parameters, ok := acceptedConfiguration["parameters"].(map[string]any); ok && len(parameters) > 0 {
+		encoded, e := rawjson.Encode(parameters)
+		if e != nil {
+			return e
+		}
+		texts = append(texts, "Run parameters (JSON data):\n"+string(encoded))
+	}
+	agent := map[string]any{"model": providerID + "/" + model, "system": strings.Join(texts, "\n\n"), "mode": "primary"}
+	config := map[string]any{"default_agent": role, "model": providerID + "/" + model, "providers": map[string]any{providerID: map[string]any{"name": "Blesbok", "env": []string{"MODELROUTER_AUTH_TOKEN"}, "package": "@ai-sdk/openai-compatible", "settings": map[string]any{"baseURL": gatewayURL + "/v1"}, "models": map[string]any{model: map[string]any{"name": role, "limit": map[string]any{"context": window, "output": output}}}}}, "agents": map[string]any{role: agent}, "plugins": []string{installation.URL}, "snapshots": false, "lsp": false, "formatter": false, "websearch": false, "warming": false}
+	for key, flag := range map[string]string{"mcp": "mcp_config", "permissions": "permissions"} {
+		if a.String(flag) != "" {
+			path, e := absolute(a.String(flag))
+			if e != nil {
+				return e
+			}
+			v, e := readJSON(ctx, path, 8<<20)
+			if e != nil {
+				return e
+			}
+			if key == "permissions" {
+				agent[key] = v
+			} else {
+				config[key] = v
+			}
+		}
+	}
+	if e = Ready(filepath.Join(working, "config/opencode.json"), config); e != nil {
+		return e
+	}
+	wire, _ := json.Marshal(config)
+	v, e = rawjson.Decode(wire)
+	if e != nil {
+		return e
+	}
+	if _, e = run.Store.Emit("opencode.config", v, "opencode.config"); e != nil {
+		return e
+	}
+	native, e := process.Start(self, "opencode", []string{a.String("opencode"), "serve", "--hostname", "127.0.0.1", "--port", "0"}, envList(nativeEnv), workspace, run.Store)
+	if e != nil {
+		return e
+	}
+	processes = append(processes, native)
+	address, e := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
+		m := runtimeURL.Find(native.Prefix("stdout"))
+		return string(m), len(m) > 0, nil
+	})
+	if e != nil {
+		return e
+	}
+	base := address.(string)
+	authorization := "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:"+password))
+	infoValue, e := api(ctx, base, "/api/info", authorization, nil)
+	if e != nil {
+		return e
+	}
+	info, e := mapping(infoValue)
+	if e != nil {
+		return e
+	}
+	pid, e := number(info["pid"])
+	if e != nil || info["version"] != SupportedOpenCode || int(pid) != native.Child().PID || !native.Child().Matches() {
+		return ErrOperation
+	}
+	if _, e = run.Store.Emit("opencode.server", info, "opencode.server"); e != nil {
+		return e
+	}
+	for path, kind := range map[string]string{"/openapi.json": "opencode.openapi", "/api/plugin": "opencode.plugins"} {
+		v, e := api(ctx, base, path, authorization, nil)
+		if e != nil {
+			return e
+		}
+		if _, e = run.Store.Emit(kind, v, kind); e != nil {
+			return e
+		}
+	}
+	if _, e = waitFor(ctx, processes, func(context.Context) (any, bool, error) {
+		select {
+		case <-c.Ready():
+			return true, true, nil
+		default:
+			return nil, false, c.Failure()
+		}
+	}); e != nil {
+		return e
+	}
+	catalog, e := waitBaseCatalog(ctx, processes, c, base, authorization, nativeEnv["OPENCODE_CONFIG_DIR"], providerID, model)
+	if e != nil {
+		return e
+	}
+	if _, e = run.Store.Emit("opencode.base.models", catalog, "opencode.base.models"); e != nil {
+		return e
+	}
+	if e = engine.SetEndpoint(base, password); e != nil {
+		return e
+	}
+	if e = c.Stream(base, password); e != nil {
+		return e
+	}
+	if e = c.Poll(engine.Reconcile); e != nil {
+		return e
+	}
+	created, e := api(ctx, base, "/api/session", authorization, map[string]any{"title": "Klipspringer " + role, "agent": role, "model": map[string]any{"providerID": providerID, "id": model}, "location": map[string]any{"directory": workspace}})
+	if e != nil {
+		return e
+	}
+	createdMap, e := mapping(created)
+	if e != nil {
+		return e
+	}
+	session, e := nested(createdMap, "data")
+	if e != nil {
+		return e
+	}
+	sid, e := stringField(session, "id")
+	if e != nil {
+		return e
+	}
+	if _, e = run.Store.Emit("session.created", session, "session.created"); e != nil {
+		return e
+	}
+	identity, e := owned.Current()
+	if e != nil {
+		return e
+	}
+	publicGateway := map[string]any{}
+	for _, key := range []string{"url", "pid", "start_ticks", "parent_pid", "parent_start_ticks", "trace_dir", "attribution_recorded"} {
+		if value, ok := gateway[key]; ok {
+			publicGateway[key] = value
+		}
+	}
+	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
+	if a.String("ready_file") != "" {
+		if e = Ready(a.String("ready_file"), public); e != nil {
+			return e
+		}
+	}
+	if e = json.NewEncoder(os.Stdout).Encode(public); e != nil {
+		return e
+	}
+	if a.Bool("live_links") {
+		alias := filepath.Join("live", run.Host, strconv.Itoa(os.Getpid())+"-"+role)
+		removeLive, e = run.Mount.LiveAlias(alias)
+		if e != nil {
+			return e
+		}
+		if _, e = run.Store.Emit("live.created", map[string]any{"path": alias, "run": run.Relative}, "live.created"); e != nil {
+			return e
+		}
+	}
+	if a.String("prompt_file") != "" {
+		path, e := absolute(a.String("prompt_file"))
+		if e != nil {
+			return e
+		}
+		g, e := artifact.Open(nil, []string{path})
+		if e != nil {
+			return e
+		}
+		prompt, e := g.Read(ctx, path, 8<<20)
+		g.Close()
+		if e != nil {
+			return e
+		}
+		if _, e = run.Store.Emit("prompt.submitted", map[string]any{"sessionID": sid, "text": string(prompt)}, "prompt.submitted"); e != nil {
+			return e
+		}
+		if _, e = api(ctx, base, "/api/session/"+url.PathEscape(sid)+"/prompt", authorization, map[string]any{"text": string(prompt)}); e != nil {
+			return e
+		}
+	}
+	var launchParent owned.Identity
+	if a.Int("parent_pid") != 0 {
+		launchParent, e = owned.ReadIdentity(int(a.Int("parent_pid")))
+		if e != nil {
+			return e
+		}
+	}
+	started := time.Now()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case <-tick.C:
+			if launchParent.PID != 0 && !launchParent.Alive() {
+				break loop
+			}
+			if a.Float("duration") != 0 && time.Since(started).Seconds() >= a.Float("duration") {
+				break loop
+			}
+			if e = run.Store.Health(); e != nil {
+				return e
+			}
+			if e = c.Failure(); e != nil {
+				return e
+			}
+			for _, p := range processes {
+				if e = p.Health(); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	final, finish := context.WithTimeout(context.Background(), 25*time.Second)
+	defer finish()
+	if _, e = api(final, base, "/api/session/"+url.PathEscape(sid)+"/interrupt", authorization, map[string]any{}); e != nil {
+		return e
+	}
+	if e = c.StopBackground(final); e != nil {
+		return e
+	}
+	if e = engine.Reconcile(final); e != nil {
+		return e
+	}
+	_, e = run.Store.Emit("run.completed", map[string]any{"sessionID": sid}, "run.completed")
+	return e
+}

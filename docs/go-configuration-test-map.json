@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "scope": "Versioned launch configuration and redaction port; supplements the unchanged 37 runtime obligations.",
+  "obligations": [
+    {
+      "behavior": "Closed versioned JSON options, opaque parameters and refusal of mixed flags",
+      "tests": ["internal/cli:TestRunConfigurationSharesCLIValidationAndKeepsOpaqueParameters", "internal/cli:TestRunConfigurationRefusesMalformedTypesVersionsAndPaths"]
+    },
+    {
+      "behavior": "Bounded launch document and each frozen input",
+      "tests": ["internal/cli:TestRunConfigurationRefusesOversizedInput", "internal/configuration:TestEveryConfigurationInputHasABoundedRead"]
+    },
+    {
+      "behavior": "Checked registry publication, live reader and frozen operational inputs",
+      "tests": ["internal/configuration:TestPublishedConfigurationLiveReadAndFrozenInputs", "internal/configuration:TestConfigurationPublicationFailureWithholdsReference", "internal/configuration:TestConfigurationReferenceFileIsClosedAndLive"]
+    },
+    {
+      "behavior": "Reference containment, corruption refusal and bounded replay",
+      "tests": ["internal/configuration:TestConfigurationCorruptionAndEscapingReferencesRefuse", "internal/journal:TestConfigurationAcceptanceRefusesInvalidDeclaredSizesBeforePublication"]
+    },
+    {
+      "behavior": "Numeric token settings preserved while explicit and structured credentials remain redacted",
+      "tests": ["internal/app:TestNumericNativeSettingIsNotAGlobalSecret", "internal/configuration:TestConfigurationCredentialKeysAndNumericMetadata"]
+    },
+    {
+      "behavior": "Real OpenCode 2.4.2, Blesbok and disposable Sassaby launch through both public configuration interfaces",
+      "tests": ["internal/app:TestRealOwnedRuntimeCapturesAndDrains", "internal/app:TestRealJSONConfigurationCapturesAndDrains"],
+      "requirements": ["KLIP_BINARY", "BLESBOK", "OPENCODE", "SASSABY", "KLIP_FUSE_TEST=1"],
+      "note": "Synthetic loopback provider only; asserts accepted configuration readability during the run and sanitized parameter delivery to the model."
+    }
+  ]
+}

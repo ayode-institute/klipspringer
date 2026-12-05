@@ -1,0 +1,12 @@
+[
+  {
+    "action": "*",
+    "resource": "*",
+    "effect": "ask"
+  },
+  {
+    "action": "read",
+    "resource": "*",
+    "effect": "allow"
+  }
+]
