@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/ayode-institute/klipspringer/internal/redact"
 )
 
 func blesbokBatch(t *testing.T, line string, mutate func(map[string]any)) string {
@@ -104,5 +106,37 @@ func TestBlesbokEventBatchRefusesWhatItCannotVerify(t *testing.T) {
 	}
 	if code := postBlesbok(t, base, blesbokBatch(t, line, nil), "wrong"); code != http.StatusForbidden {
 		t.Fatalf("a bad token must be refused: %d", code)
+	}
+}
+
+// The line must reach the redactor in the value model the redactor accepts. The
+// collector decoded with encoding/json, whose numbers are float64; the redactor
+// accepts only nil, bool, string, json.Number, map and slice. So it refused every
+// record — and because a refusal is archived as a gap rather than returned as a
+// failure, the batch was still answered 202: the run reported success and kept no
+// gateway evidence at all.
+func TestBlesbokLineIsStoredInTheValueModelTheRedactorAccepts(t *testing.T) {
+	_, sink, base := setup(t)
+	line := `{"hostId":"host-fixture","collection":"attempts","sequence":7,"data":{"pid":3244418,"ticksSinceBoot":"244885746"},"time":"2026-12-06T04:04:00Z"}` + "\n"
+	if code := postBlesbok(t, base, blesbokBatch(t, line, nil), "token"); code != http.StatusAccepted {
+		t.Fatalf("valid batch refused: %d", code)
+	}
+	data, ok := sink.data[0].(map[string]any)
+	if !ok {
+		t.Fatalf("stored data = %#v", sink.data[0])
+	}
+	recorded, ok := data["line"].(map[string]any)
+	if !ok {
+		t.Fatalf("stored line = %#v", data["line"])
+	}
+	number, ok := recorded["sequence"].(json.Number)
+	if !ok {
+		t.Fatalf("the line's numbers arrive as %T; encoding/json's float64 is refused by the redactor, so every record becomes a gap", recorded["sequence"])
+	}
+	if number.String() != "7" {
+		t.Fatalf("sequence = %q, want 7", number)
+	}
+	if _, err := redact.NewRedactor(nil).Clean(data); err != nil {
+		t.Fatalf("the stored event is refused by the redactor, so it would be archived as a gap: %v", err)
 	}
 }

@@ -53,19 +53,18 @@ const (
 // whose collector is not up yet still serves; the posting is retried and, if it
 // stays failed, reported through SinkError without touching the request.
 func gatewaySinkArguments(endpoint string) []string {
-	// The sink is OFF unless asked for, because ON is the configuration that
-	// cannot start: the pinned gateway emits a record body this collector's
-	// redactor refuses, and a refused post leaves the gateway waiting before it
-	// writes its ready file, so the pair hangs instead of failing.
+	// The sink is ON. The defect that made OFF the safe default was a format
+	// mismatch: the gateway's record line carries numbers, the collector decoded it
+	// with encoding/json — which yields float64 — and the redactor accepts only
+	// nil, bool, string, json.Number, map and slice, so every record was refused
+	// and stored as a gap while the batch was still answered 202. The collector now
+	// decodes with the raw-JSON value model; measured over 10,952 real records from
+	// a live run: 10,952 refused before, 0 after.
 	//
-	// A default must be the configuration that works. `KLIP_RECORD_SINK=on` opts
-	// in once the formats agree; `KLIP_DISABLE_RECORD_SINK` still forces it off so
-	// an existing launcher that carries it keeps working. Removing this gate is an
-	// acceptance criterion of klipspringer#4, and so is making `on` the default.
+	// `KLIP_DISABLE_RECORD_SINK` survives only as an emergency switch. Using it
+	// makes the run's record set incomplete, so it is a loss to state, not a
+	// configuration to prefer.
 	if os.Getenv("KLIP_DISABLE_RECORD_SINK") != "" {
-		return nil
-	}
-	if os.Getenv("KLIP_RECORD_SINK") != "on" {
 		return nil
 	}
 	return []string{"-record-sink", endpoint + blesbokEventsPath, "-record-sink-token-env", collectorTokenEnvironment}

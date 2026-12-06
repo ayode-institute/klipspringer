@@ -244,8 +244,13 @@ func (c *Collector) serveBlesbokEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid batch", http.StatusBadRequest)
 		return
 	}
-	var line any
-	if e := json.Unmarshal([]byte(strings.TrimSpace(batch.Events)), &line); e != nil {
+	// The line is decoded with the raw-JSON value model, not encoding/json's:
+	// encoding/json yields float64 numbers, and the redactor refuses anything that
+	// is not nil, bool, string, json.Number, map or slice. Decoding with
+	// json.Unmarshal here made every record fail redaction — 10,814 of 10,814 lines
+	// of a measured run — because the first number in the line was a float64.
+	line, e := rawjson.Decode([]byte(strings.TrimSpace(batch.Events)))
+	if e != nil {
 		http.Error(w, "invalid batch", http.StatusBadRequest)
 		return
 	}

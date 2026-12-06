@@ -26,6 +26,7 @@ func TestCollectorTokenEnvironmentIsThePluginsVariable(t *testing.T) {
 // of a process listing.
 func TestGatewaySinkArgumentsNameTheCollectorWithoutCarryingItsToken(t *testing.T) {
 	const endpoint = "http://127.0.0.1:41234"
+	t.Setenv("KLIP_DISABLE_RECORD_SINK", "")
 	args := gatewaySinkArguments(endpoint)
 	want := []string{"-record-sink", endpoint + "/blesbok-events", "-record-sink-token-env", collectorTokenEnvironment}
 	if len(args) != len(want) {
@@ -43,5 +44,21 @@ func TestGatewaySinkArgumentsNameTheCollectorWithoutCarryingItsToken(t *testing.
 	t.Setenv(collectorTokenEnvironment, token)
 	if strings.Contains(strings.Join(args, "\x00"), token) {
 		t.Fatal("sink argument list carries the collector token value")
+	}
+}
+
+// The sink is ON unless the emergency switch says otherwise. OFF is the
+// configuration that stored nothing: every record of a measured run was refused
+// by the redactor and stored as a gap while the batch was answered 202, so a run
+// with the sink off reports success and keeps no evidence.
+func TestTheRecordSinkIsOnUnlessTheEmergencySwitchIsSet(t *testing.T) {
+	const endpoint = "http://127.0.0.1:41234"
+	t.Setenv("KLIP_DISABLE_RECORD_SINK", "")
+	if args := gatewaySinkArguments(endpoint); len(args) == 0 {
+		t.Fatal("the record sink is off by default; the run would keep no gateway records")
+	}
+	t.Setenv("KLIP_DISABLE_RECORD_SINK", "1")
+	if args := gatewaySinkArguments(endpoint); len(args) != 0 {
+		t.Fatalf("the emergency switch did not turn the sink off: %v", args)
 	}
 }
