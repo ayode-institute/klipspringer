@@ -53,13 +53,19 @@ const (
 // whose collector is not up yet still serves; the posting is retried and, if it
 // stays failed, reported through SinkError without touching the request.
 func gatewaySinkArguments(endpoint string) []string {
-	// A stopgap, and an explicit one. The pinned gateway records a body this
-	// collector's redactor refuses as malformed, and a rejected post leaves the
-	// gateway waiting before it writes its ready file — so the pair cannot start
-	// with the sink engaged. Setting KLIP_DISABLE_RECORD_SINK runs the pair as it
-	// ran before the sink existed; the format skew is tracked separately rather
-	// than hidden behind a silent default.
+	// The sink is OFF unless asked for, because ON is the configuration that
+	// cannot start: the pinned gateway emits a record body this collector's
+	// redactor refuses, and a refused post leaves the gateway waiting before it
+	// writes its ready file, so the pair hangs instead of failing.
+	//
+	// A default must be the configuration that works. `KLIP_RECORD_SINK=on` opts
+	// in once the formats agree; `KLIP_DISABLE_RECORD_SINK` still forces it off so
+	// an existing launcher that carries it keeps working. Removing this gate is an
+	// acceptance criterion of klipspringer#4, and so is making `on` the default.
 	if os.Getenv("KLIP_DISABLE_RECORD_SINK") != "" {
+		return nil
+	}
+	if os.Getenv("KLIP_RECORD_SINK") != "on" {
 		return nil
 	}
 	return []string{"-record-sink", endpoint + blesbokEventsPath, "-record-sink-token-env", collectorTokenEnvironment}
