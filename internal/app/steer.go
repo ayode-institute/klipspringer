@@ -9,13 +9,17 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ayode-institute/klipspringer/internal/cli"
 )
@@ -40,9 +44,10 @@ func Steer(ctx context.Context, a cli.Args) error {
 		return fmt.Errorf("%w: ready file %q is not a regular file", ErrOperation, readyPath)
 	}
 	var ready struct {
-		URL       string `json:"url"`
-		SessionID string `json:"sessionID"`
-		PID       int    `json:"pid"`
+		URL          string `json:"url"`
+		CollectorURL string `json:"collectorURL"`
+		SessionID    string `json:"sessionID"`
+		PID          int    `json:"pid"`
 	}
 	body, e := os.ReadFile(readyPath)
 	if e != nil {
@@ -59,8 +64,19 @@ func Steer(ctx context.Context, a cli.Args) error {
 	item, e := api(ctx, ready.URL, "/api/session/"+url.PathEscape(ready.SessionID)+"/prompt", authorization,
 		map[string]any{"text": text, "delivery": "steer"})
 	if e != nil {
-		return fmt.Errorf("%w: steer refused: %v", ErrOperation, e)
+		refused := fmt.Errorf("%w: steer refused: %v", ErrOperation, e)
+		emitIntervention(ctx, ready.PID, ready.CollectorURL, "steer.refused", map[string]any{
+			"sessionID": ready.SessionID, "kind": "steer", "outcome": "refused", "reason": e.Error(),
+		})
+		return refused
 	}
+	// Every attempt is recorded, not only the successful ones: a steer that was
+	// refused and one that was never issued are the same absence in the journal, and
+	// the absence is what makes a delivery look ignored.
+	emitIntervention(ctx, ready.PID, ready.CollectorURL, "steer.issued", map[string]any{
+		"sessionID": ready.SessionID, "inboxID": inboxID(item),
+		"textDigest": digest(text), "excerpt": excerpt(text),
+	})
 	result := map[string]any{"sessionID": ready.SessionID, "interrupted": false, "item": item}
 	if a.Bool("interrupt") {
 		// The item is posted first, so it is pending when the interrupt resumes;
@@ -80,12 +96,17 @@ func Steer(ctx context.Context, a cli.Args) error {
 // only caller that needs it, and it must come from the live process rather than
 // from a copy on disk that outlives it.
 func instancePassword(pid int) (string, error) {
+	return instanceEnv(pid, "KLIP_OPENCODE_PASSWORD")
+}
+
+// instanceEnv reads one variable from a running instance's own environment.
+func instanceEnv(pid int, name string) (string, error) {
 	body, e := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	if e != nil {
 		return "", fmt.Errorf("%w: instance %d is gone or its environment is unreadable", ErrOperation, pid)
 	}
 	for _, field := range bytes.Split(body, []byte{0}) {
-		if value, ok := strings.CutPrefix(string(field), "KLIP_OPENCODE_PASSWORD="); ok && value != "" {
+		if value, ok := strings.CutPrefix(string(field), name+"="); ok && value != "" {
 			return value, nil
 		}
 	}
@@ -115,4 +136,85 @@ func inboxIDs(value any) []string {
 		}
 	}
 	return ids
+}
+
+// collectorTokenName is the variable the collector's own receiver reads, and the
+// one the running instance carries in its environment.
+const collectorTokenName = "KLIP_COLLECTOR_TOKEN"
+
+// interventionExcerptBytes caps what an intervention record carries of the text.
+// The full instruction stays in the transcript; the record needs enough to
+// recognise which one it was.
+const interventionExcerptBytes = 4 << 10
+
+func digest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func excerpt(text string) string {
+	if len(text) <= interventionExcerptBytes {
+		return text
+	}
+	return text[:interventionExcerptBytes]
+}
+
+func inboxID(item any) any {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if data, ok := m["data"].(map[string]any); ok {
+		return data["id"]
+	}
+	return m["id"]
+}
+
+// emitIntervention writes one steering attempt into the run's own capture, so an
+// intervention made out of band leaves a durable referent. It never fails the steer:
+// the instruction has already been delivered or refused. It reports the failure on
+// stderr rather than swallowing it, because a silent loss is the condition this
+// record exists to remove.
+func emitIntervention(ctx context.Context, pid int, collectorURL, kind string, data map[string]any) {
+	endpoint := strings.TrimRight(strings.TrimSpace(collectorURL), "/")
+	if endpoint == "" {
+		return
+	}
+	token, e := instanceEnv(pid, collectorTokenName)
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: %v\n", e)
+		return
+	}
+	payload, e := json.Marshal(data)
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: %v\n", e)
+		return
+	}
+	envelope := map[string]any{
+		"version":  1,
+		"event_id": kind + ":" + digest(string(payload))[:32],
+		"kind":     kind,
+		"data":     data,
+	}
+	encoded, e := json.Marshal(envelope)
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: %v\n", e)
+		return
+	}
+	request, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/events", bytes.NewReader(encoded))
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: %v\n", e)
+		return
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response, e := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if e != nil {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: %v\n", e)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		fmt.Fprintf(os.Stderr, "intervention not recorded: collector answered %d\n", response.StatusCode)
+	}
 }

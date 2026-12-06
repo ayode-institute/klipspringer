@@ -55,12 +55,23 @@ func (f *fakeSession) handler() http.Handler {
 func instance(t *testing.T) int {
 	t.Helper()
 	command := exec.Command("sleep", "30")
-	command.Env = append(os.Environ(), "KLIP_OPENCODE_PASSWORD=fixture-password")
+	command.Env = append(os.Environ(), "KLIP_OPENCODE_PASSWORD=fixture-password", "KLIP_COLLECTOR_TOKEN=fixture-collector-token")
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = command.Process.Kill(); _, _ = command.Process.Wait() })
 	return command.Process.Pid
+}
+
+func readyFileWithCollector(t *testing.T, url, collectorURL string, pid int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ready.json")
+	document := map[string]any{"url": url, "collectorURL": collectorURL, "sessionID": "ses_1", "pid": pid}
+	body, _ := json.Marshal(document)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func readyFile(t *testing.T, url string, pid int) string {
@@ -173,5 +184,90 @@ func TestInboxIDsReadsPendingItems(t *testing.T) {
 	}
 	if got := inboxIDs(map[string]any{}); got != nil {
 		t.Fatalf("an empty inbox produced ids: %v", got)
+	}
+}
+
+// fakeCollector records what a steer reports to the run's own capture. The record
+// is what makes an out-of-band intervention visible: without it, "delivered" and
+// "never issued" are the same absence.
+type fakeCollector struct {
+	mu     sync.Mutex
+	kinds  []string
+	bodies []string
+	auth   []string
+}
+
+func (f *fakeCollector) handler() http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		payload, _ := io.ReadAll(request.Body)
+		var envelope struct {
+			Kind string `json:"kind"`
+		}
+		_ = json.Unmarshal(payload, &envelope)
+		f.mu.Lock()
+		f.kinds = append(f.kinds, envelope.Kind)
+		f.bodies = append(f.bodies, string(payload))
+		f.auth = append(f.auth, request.Header.Get("Authorization"))
+		f.mu.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusAccepted)
+		_, _ = writer.Write([]byte(`{"run":"run-fixture","sequence":1}`))
+	})
+}
+
+func TestSteerRecordsTheIssuedIntervention(t *testing.T) {
+	session := &fakeSession{}
+	server := httptest.NewServer(session.handler())
+	defer server.Close()
+	collector := &fakeCollector{}
+	collectorServer := httptest.NewServer(collector.handler())
+	defer collectorServer.Close()
+
+	steerErr, output := runSteer(t, cli.Args{
+		"ready_file": readyFileWithCollector(t, server.URL, collectorServer.URL, instance(t)),
+		"text":       "write the plan now",
+	})
+	if steerErr != nil {
+		t.Fatalf("steer refused: %v %s", steerErr, output)
+	}
+	if len(collector.kinds) != 1 || collector.kinds[0] != "steer.issued" {
+		t.Fatalf("kinds = %v", collector.kinds)
+	}
+	body := collector.bodies[0]
+	for _, want := range []string{`"inboxID":"msg_steer"`, `"textDigest":`, `"excerpt":"write the plan now"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the record does not carry %s: %s", want, body)
+		}
+	}
+	if collector.auth[0] != "Bearer fixture-collector-token" {
+		t.Fatalf("the record did not carry the collector token: %q", collector.auth[0])
+	}
+}
+
+// A refused steer is recorded too, with the reason: an attempt that leaves nothing
+// behind is indistinguishable from one never made.
+func TestSteerRecordsARefusal(t *testing.T) {
+	refusing := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Error(writer, "session refused", http.StatusInternalServerError)
+	}))
+	defer refusing.Close()
+	collector := &fakeCollector{}
+	collectorServer := httptest.NewServer(collector.handler())
+	defer collectorServer.Close()
+
+	steerErr, _ := runSteer(t, cli.Args{
+		"ready_file": readyFileWithCollector(t, refusing.URL, collectorServer.URL, instance(t)),
+		"text":       "write the plan now",
+	})
+	if steerErr == nil {
+		t.Fatal("a refused steer reported success")
+	}
+	if len(collector.kinds) != 1 || collector.kinds[0] != "steer.refused" {
+		t.Fatalf("kinds = %v", collector.kinds)
+	}
+	for _, want := range []string{`"outcome":"refused"`, `"reason":`} {
+		if !strings.Contains(collector.bodies[0], want) {
+			t.Fatalf("the refusal record does not carry %s: %s", want, collector.bodies[0])
+		}
 	}
 }
