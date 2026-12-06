@@ -55,6 +55,12 @@ func (a Args) Bool(key string) bool { v, _ := a[key].(bool); return v }
 
 var specs = map[string][]Spec{
 	"read-configuration": {{Name: "reference", Key: "reference", Kind: "string", Required: true}},
+	"steer": {
+		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
+		{Name: "text", Key: "text", Kind: "string", Required: true},
+		{Name: "interrupt", Key: "interrupt", Kind: "bool", Required: false, Default: false},
+		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
+	},
 	"validate-launch-spec": {
 		{Name: "file", Key: "file", Kind: "string", Required: true},
 	},

@@ -749,8 +749,21 @@ loop:
 	}
 	final, finish := context.WithTimeout(context.Background(), 25*time.Second)
 	defer finish()
+	// Pending steering input is discarded by an interrupt that does not resume.
+	// Reading the inbox first makes the loss a record rather than a silence: a
+	// steer that was issued and never delivered looks identical to one that was
+	// never issued, unless the stop says which items it dropped.
+	discarded := []string{}
+	if value, inboxErr := api(final, base, "/api/session/"+url.PathEscape(sid)+"/inbox", authorization, nil); inboxErr == nil {
+		discarded = inboxIDs(value)
+	}
 	if _, e = api(final, base, "/api/session/"+url.PathEscape(sid)+"/interrupt", authorization, map[string]any{}); e != nil {
 		return e
+	}
+	if len(discarded) > 0 {
+		if _, emitErr := run.Store.Emit("session.interrupted", map[string]any{"sessionID": sid, "discarded": discarded, "resumed": false}, "session.interrupted"); emitErr != nil {
+			return emitErr
+		}
 	}
 	if e = c.StopBackground(final); e != nil {
 		return e

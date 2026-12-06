@@ -90,6 +90,8 @@ func mainCode(argv []string) int {
 		e = app.Prepare(ctx, a)
 	case "run":
 		e = app.Run(ctx, a)
+	case "steer":
+		e = app.Steer(ctx, a)
 	case "capture":
 		e = app.Capture(ctx, a)
 	case "collect":
