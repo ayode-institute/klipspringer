@@ -534,6 +534,15 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
 		return e
 	}
+	// The supervisor states what it sees, on its own timer, answered from the process
+	// table rather than from anything the agent sends: an instance that is wedged
+	// cannot be the only witness to its own liveness. A run with no leaf writes
+	// nothing, because the record is addressed and an instance must not invent one.
+	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
+		supervisionCtx, stopSupervision := context.WithCancel(ctx)
+		defer stopSupervision()
+		go supervise(supervisionCtx, leaf, gatewayDir, role, "", filepath.Base(gatewayDir), int(gatewayPID))
+	}
 	snapshot, e := instructions.Read(filepath.Join(gatewayDir, "instructions/manifest.json"), role)
 	if e != nil {
 		return e
