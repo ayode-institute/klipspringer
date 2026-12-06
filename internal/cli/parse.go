@@ -86,6 +86,7 @@ var specs = map[string][]Spec{
 		{Name: "permissions", Key: "permissions", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
 		{Name: "capture-root", Key: "capture_root", Kind: "append", Required: false, Default: []string{}, Choices: nil},
+		{Name: "registry-leaf", Key: "registry_leaf", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "prompt-file", Key: "prompt_file", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "duration", Key: "duration", Kind: "float", Required: false, Default: 0, Choices: nil},

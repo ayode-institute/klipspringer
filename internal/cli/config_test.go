@@ -65,3 +65,31 @@ func TestRunConfigurationRefusesOversizedInput(t *testing.T) {
 		t.Fatal("oversized configuration accepted")
 	}
 }
+
+// The leaf an instance writes into is an argument, never a derivation: a writer
+// that does not know where to write must fail rather than guess. It must be
+// absolute, and it must survive the run-config hop intact.
+func TestRunConfigurationCarriesTheRegistryLeafVerbatim(t *testing.T) {
+	const leaf = "/state/registry/blesbok/00/00/00/01/blesbok-00000001"
+	document := strings.Replace(runDocument, `"duration":1.5`, `"duration":1.5,"registry-leaf":"`+leaf+`"`, 1)
+	path := filepath.Join(t.TempDir(), "launch.json")
+	if err := os.WriteFile(path, []byte(document), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := Parse([]string{"run", "--run-config", path}, "/fixture")
+	if err != nil {
+		t.Fatalf("a leaf in the launch document was refused: %v", err)
+	}
+	if got := args.String("registry_leaf"); got != leaf {
+		t.Fatalf("registry leaf = %q, want %q", got, leaf)
+	}
+
+	relative := strings.Replace(runDocument, `"duration":1.5`, `"duration":1.5,"registry-leaf":"registry/blesbok"`, 1)
+	path = filepath.Join(t.TempDir(), "launch.json")
+	if err := os.WriteFile(path, []byte(relative), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]string{"run", "--run-config", path}, "/fixture"); err == nil {
+		t.Fatal("a relative registry leaf was accepted; the writer would resolve it against whatever directory it started in")
+	}
+}

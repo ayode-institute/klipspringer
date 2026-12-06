@@ -40,6 +40,10 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 				t.Fatal(e)
 			}
 			delete(result, "runtime_directory")
+			// The registry leaf was added after this baseline was recorded; it is
+			// asserted in config_test.go, and removing it here keeps the fixture
+			// a record of the parser it captured rather than of every later field.
+			delete(result, "registry_leaf")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {

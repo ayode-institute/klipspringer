@@ -106,7 +106,7 @@ func RunConfiguration(path, cwd string) (Args, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range []string{"config", "instructions", "report", "mcp_config", "permissions", "prompt_file", "cwd", "state_root", "sassaby_root", "tmpdir", "ready_file"} {
+	for _, key := range []string{"config", "instructions", "report", "mcp_config", "permissions", "prompt_file", "registry_leaf", "cwd", "state_root", "sassaby_root", "tmpdir", "ready_file"} {
 		if path := args.String(key); path != "" && !filepath.IsAbs(path) {
 			return nil, ErrArguments
 		}
