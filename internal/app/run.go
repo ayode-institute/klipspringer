@@ -53,6 +53,15 @@ const (
 // whose collector is not up yet still serves; the posting is retried and, if it
 // stays failed, reported through SinkError without touching the request.
 func gatewaySinkArguments(endpoint string) []string {
+	// A stopgap, and an explicit one. The pinned gateway records a body this
+	// collector's redactor refuses as malformed, and a rejected post leaves the
+	// gateway waiting before it writes its ready file — so the pair cannot start
+	// with the sink engaged. Setting KLIP_DISABLE_RECORD_SINK runs the pair as it
+	// ran before the sink existed; the format skew is tracked separately rather
+	// than hidden behind a silent default.
+	if os.Getenv("KLIP_DISABLE_RECORD_SINK") != "" {
+		return nil
+	}
 	return []string{"-record-sink", endpoint + blesbokEventsPath, "-record-sink-token-env", collectorTokenEnvironment}
 }
 
@@ -453,6 +462,34 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		}
 		result = errors.Join(result, run.Store.Health())
 	}()
+	// The collector must be SERVING before the gateway starts. `Reserve` binds the
+	// socket and the gateway is handed its endpoint in argv, but a bound socket
+	// only queues the connection: the gateway's first sink post waits for a reply
+	// that cannot come until this collector serves it. Measured 2026-12-06: with
+	// the socket bound and unaccepted, blesbok blocks on its first post and never
+	// writes its ready file, so the gateway-ready wait never returns. Serving
+	// before the launch removes the cycle entirely.
+	roots := append([]string{workspace, working}, a.Strings("capture_root")...)
+	if scratch != filepath.Join(working, "tmp") {
+		roots = append(roots, scratch)
+	}
+	grants, e = artifact.Open(roots, nil)
+	if e != nil {
+		return e
+	}
+	engine, e = capture.New(lifetime, run.Store, grants, "", password)
+	if e != nil {
+		return e
+	}
+	c, e = collector.New(lifetime, engine, collectorToken, run.ID)
+	if e != nil {
+		return e
+	}
+	endpoint, e := c.Serve(sinkListener)
+	if e != nil {
+		return e
+	}
+
 	gatewayProcess, e := process.Start(self, "blesbok", argv, envList(gatewayEnv), workspace, run.Store)
 	if e != nil {
 		return e
@@ -497,26 +534,6 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	if _, e = run.CopyInstructions(snapshot); e != nil {
-		return e
-	}
-	roots := append([]string{workspace, working}, a.Strings("capture_root")...)
-	if scratch != filepath.Join(working, "tmp") {
-		roots = append(roots, scratch)
-	}
-	grants, e = artifact.Open(roots, nil)
-	if e != nil {
-		return e
-	}
-	engine, e = capture.New(lifetime, run.Store, grants, "", password)
-	if e != nil {
-		return e
-	}
-	c, e = collector.New(lifetime, engine, collectorToken, run.ID)
-	if e != nil {
-		return e
-	}
-	endpoint, e := c.Serve(sinkListener)
-	if e != nil {
 		return e
 	}
 	installation, e := assets.Install(working)
