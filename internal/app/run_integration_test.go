@@ -377,7 +377,7 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	// four collections exist and name this step and the failed end state of the
 	// supervised process.
 	for collection, markers := range map[string][]string{
-		"@session":     {`"kind":"ready"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`},
+		"@session":     {`"kind":"ready"`, `"kind":"bound"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"provider":"fixture"`},
 		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"message":{`, `"partsByType":`, `"provider":"fixture"`},
 		"@summary":     {`"turns":`, `"modelCalls":`},
 		"@provider":    {`"attempt":`, `"provider":"fixture"`},
