@@ -378,7 +378,9 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	// supervised process.
 	for collection, markers := range map[string][]string{
 		"@session":     {`"kind":"ready"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`},
-		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`},
+		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"message":{`, `"partsByType":`, `"provider":"fixture"`},
+		"@summary":     {`"turns":`, `"modelCalls":`},
+		"@provider":    {`"attempt":`, `"provider":"fixture"`},
 		"@tools":       {`"callId":"call_fixture"`, `"phase":"start"`, `"phase":"end"`, `"issue":"ayode-institute/fixture-project#2"`},
 		"@supervision": {`"step":"fixture-step-3"`, `"alive":false`, `"issue":"ayode-institute/fixture-project#2"`},
 	} {
