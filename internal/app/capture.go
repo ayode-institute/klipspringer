@@ -201,7 +201,7 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	tools := newToolsLog(leaf, run.Store, toolsIdentity{
-		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+		Issue: external.Issue, Agent: external.Agent, Step: external.Step, Instance: external.Instance,
 		Run: run.Relative, Host: run.Host,
 	}, toolsEvery)
 	tools.Resume()
@@ -372,7 +372,10 @@ loop:
 				// The capture process is the independent observer for the
 				// externally owned agent: it reads the process table and the
 				// gateway journal, not a heartbeat the agent sends.
-				stopSupervision = startSupervise(lifetime, leaf, gatewayDir, external.Agent, external.Step, external.Instance, func() int { return nativeIdentity.PID }, appendAgentRow)
+				stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentity{
+					Issue: external.Issue, Run: run.Relative, Host: run.Host,
+					Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+				}, func() int { return nativeIdentity.PID }, appendAgentRow)
 			}
 		}
 	}
@@ -453,7 +456,7 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	tools := newToolsLog(leaf, run.Store, toolsIdentity{
-		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+		Issue: external.Issue, Agent: external.Agent, Step: external.Step, Instance: external.Instance,
 		Run: run.Relative, Host: run.Host,
 	}, toolsEvery)
 	tools.Resume()
@@ -499,7 +502,10 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if err != nil {
 		return err
 	}
-	stopSupervision := startSupervise(lifetime, leaf, runGatewayDirectory(run.Store), external.Agent, external.Step, external.Instance, func() int { return nativeIdentity.PID }, appendAgentRow)
+	stopSupervision := startSupervise(lifetime, leaf, runGatewayDirectory(run.Store), superviseIdentity{
+		Issue: external.Issue, Run: run.Relative, Host: run.Host,
+		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+	}, func() int { return nativeIdentity.PID }, appendAgentRow)
 	defer stopSupervision()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()

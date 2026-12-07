@@ -168,7 +168,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 	if e := os.MkdirAll(leaf, 0700); e != nil {
 		t.Fatal(e)
 	}
-	sessionRow, _ := json.Marshal(map[string]any{"v": 1, "at": time.Now().UTC().Format(time.RFC3339Nano), "kind": "ready", "agent": "reviewer", "step": "fixture-step", "instance": "capture-instance", "issue": 1})
+	sessionRow, _ := json.Marshal(map[string]any{"v": 1, "ts": time.Now().UTC().Format(time.RFC3339Nano), "kind": "ready", "agent": "reviewer", "step": "fixture-step", "instance": "capture-instance", "issue": "ayode-institute/klipspringer#2"})
 	if e := os.WriteFile(filepath.Join(leaf, "@session"), append(sessionRow, '\n'), 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -239,7 +239,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 	}
 	stopChild(t, cmd)
 	supervision, e := os.ReadFile(filepath.Join(leaf, "@supervision"))
-	if e != nil || !strings.Contains(string(supervision), `"instance":"capture-instance"`) || !strings.Contains(string(supervision), `"step":"fixture-step"`) {
+	if e != nil || !strings.Contains(string(supervision), `"instance":"capture-instance"`) || !strings.Contains(string(supervision), `"step":"fixture-step"`) || !strings.Contains(string(supervision), `"issue":"ayode-institute/klipspringer#2"`) {
 		t.Fatalf("the capture did not publish @supervision: %v %s", e, supervision)
 	}
 	// The HTTP runtime belongs to this test, not the capture child; it remains alive.

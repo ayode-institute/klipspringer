@@ -25,7 +25,7 @@ type externalAgentIdentity struct {
 	Agent    string
 	Step     string
 	Instance string
-	Issue    int64
+	Issue    string
 }
 
 // externalAgent resolves the leaf and step the caller supplied and reads the
@@ -54,6 +54,9 @@ func externalAgent(a cli.Args, mount string) (string, externalAgentIdentity, err
 	if identity.Agent == "" || identity.Instance == "" {
 		return "", externalAgentIdentity{}, fmt.Errorf("the @session ready row for step %q names no agent or instance", step)
 	}
+	if !issueRefPattern.MatchString(identity.Issue) {
+		return "", externalAgentIdentity{}, fmt.Errorf("the @session ready row for step %q names no canonical issue (owner/repository#number)", step)
+	}
 	return leaf, identity, nil
 }
 
@@ -72,7 +75,7 @@ func readExternalAgent(leaf, step string) (externalAgentIdentity, bool) {
 			Agent    string `json:"agent"`
 			Step     string `json:"step"`
 			Instance string `json:"instance"`
-			Issue    int64  `json:"issue"`
+			Issue    string `json:"issue"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(lines[index])), &row) != nil {
 			continue

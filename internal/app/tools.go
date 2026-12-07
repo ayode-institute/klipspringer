@@ -43,6 +43,7 @@ type payloadJournal interface {
 // toolsIdentity is the launch identity every row carries. It is supplied, never
 // derived from the leaf: one writer implements the address, and this is not it.
 type toolsIdentity struct {
+	Issue    string
 	Agent    string
 	Step     string
 	Instance string
@@ -97,11 +98,12 @@ type toolsRow struct {
 	SrcSeq    int64  `json:"srcSeq,omitempty"`
 	SrcDigest string `json:"srcDigest,omitempty"`
 	TS        string `json:"ts"`
+	Issue     string `json:"issue"`
 	Agent     string `json:"agent"`
 	Step      string `json:"step"`
 	Instance  string `json:"instance"`
-	Run       string `json:"run,omitempty"`
-	Host      string `json:"host,omitempty"`
+	Run       string `json:"run"`
+	Host      string `json:"host"`
 	CallID    string `json:"callId"`
 	Tool      string `json:"tool,omitempty"`
 	Phase     string `json:"phase"`
@@ -566,6 +568,7 @@ func (t *toolsLog) row(phase, id, tool string, at time.Time) toolsRow {
 	return toolsRow{
 		V:        1,
 		TS:       at.UTC().Format(time.RFC3339Nano),
+		Issue:    t.identity.Issue,
 		Agent:    t.identity.Agent,
 		Step:     t.identity.Step,
 		Instance: t.identity.Instance,
@@ -623,7 +626,6 @@ func (t *toolsLog) livenessLocked() (int64, bool) {
 // cannot name its instance cannot be attributed to this call.
 type toolLiveness struct {
 	TS         string `json:"ts"`
-	At         string `json:"at"`
 	Verdict    string `json:"verdict"`
 	Instance   string `json:"instance"`
 	SinceStart struct {
@@ -635,18 +637,12 @@ func (row toolLiveness) chars(instance string, now time.Time) (int64, bool) {
 	if row.Instance != instance || row.Verdict == "dead" {
 		return 0, false
 	}
-	// Blesbok stamps rows with "at"; the design sketch used "ts". Accept either:
-	// the leaf is the contract and the field name belongs to its producer.
-	stamp := row.TS
-	if stamp == "" {
-		stamp = row.At
-	}
-	if stamp == "" || row.SinceStart.ToolArgChars == "" {
+	if row.TS == "" || row.SinceStart.ToolArgChars == "" {
 		return 0, false
 	}
-	stamped, err := time.Parse(time.RFC3339Nano, stamp)
+	stamped, err := time.Parse(time.RFC3339Nano, row.TS)
 	if err != nil {
-		stamped, err = time.Parse(time.RFC3339, stamp)
+		stamped, err = time.Parse(time.RFC3339, row.TS)
 		if err != nil {
 			return 0, false
 		}

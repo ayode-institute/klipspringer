@@ -115,6 +115,7 @@ klipspringer run \
   --sassaby-root "$HOME/.local/state/klipspringer/sassaby" \
   --cwd /path/to/workspace \
   --registry-leaf "$HOME/.local/state/klipspringer/sassaby/project/00/00/00/42/project-00000042" \
+  --issue-ref ayode-institute/project#42 \
   --step planned-1 \
   --prompt-file /path/to/prompt.txt \
   --ready-file /path/to/private/ready.json
@@ -146,6 +147,7 @@ For example:
     "sassaby-root": "/private/sassaby",
     "cwd": "/workspace/project",
     "registry-leaf": "/private/sassaby/project/00/00/00/42/project-00000042",
+    "issue-ref": "ayode-institute/project#42",
     "step": "planned-1",
     "ready-file": "/private/ready.json"
   },
@@ -196,6 +198,7 @@ Additional options:
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent rows; required for every run |
+| `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required with `--registry-leaf` and checked against the leaf |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
 | `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
@@ -394,9 +397,11 @@ file descriptors are checked against approved roots. These roots authorize reads
 keep them narrow. File references can point to files changed concurrently, so
 hashes describe the captured bytes, not a filesystem snapshot transaction.
 
-Every run supplies `--registry-leaf` and `--step`; two per-agent collections
-Klipspringer owns are appended through Sassaby's `[_count]` selector into that
-issue leaf, one file per collection:
+Every run supplies `--registry-leaf`, `--issue-ref` and `--step`; two per-agent
+collections Klipspringer owns are appended through Sassaby's `[_count]` selector
+into that issue leaf, one file per collection. Every row carries `v`, `ts`, the
+canonical `issue`, the writer's `run` and `host`, and the instance's `step`,
+`instance` and `agent`:
 
 - `<leaf>/@tools` — one row per tool-call phase (`start | input | end`). A row
   projected from the journal cites `srcSeq` and the digest of the journaled
@@ -723,7 +728,7 @@ arrive through `KLIP_COLLECTOR_TOKEN` and `KLIP_OPENCODE_PASSWORD`.
 
 The leaf and step are the address of the external agent's `@tools` and
 `@supervision` rows; the leaf's `@session` ready row supplies the agent, instance
-and issue. Capture and collect refuse a launch without them. The external gateway
+and canonical issue. Capture and collect refuse a launch without them. The external gateway
 owns `@liveness`/`@session`; the capture process adds the tool lifecycle and the
 process-table observation, and a `collect` restart resumes the open tool call
 rather than writing a second start.

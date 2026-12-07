@@ -19,19 +19,27 @@ import (
 	"github.com/ayode-institute/klipspringer/owned"
 )
 
-// Every run serves one issue: a leaf and a step are required at initialization.
-// A leaf without one is a launch error, not a silent downgrade: Blesbok refuses
-// the same launch before its router exists.
+// Every run serves one issue: a leaf, the canonical issue and a step are
+// required at initialization. A leaf without either is a launch error, not a
+// silent downgrade: Blesbok refuses the same launch before its router exists.
 func TestAgentLogRequiresAnAddress(t *testing.T) {
-	if err := agentLogAddress("", ""); err == nil {
+	if err := agentLogAddress("", "", ""); err == nil {
 		t.Fatal("a run with no leaf was accepted")
 	}
+	if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", "", "planned-1"); err == nil {
+		t.Fatal("a run with no canonical issue was accepted")
+	}
+	for _, issueRef := range []string{"project#2", "owner/project", "owner/project#0", "owner/project#2x"} {
+		if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", issueRef, "planned-1"); err == nil {
+			t.Fatalf("an issue ref %q was accepted", issueRef)
+		}
+	}
 	for _, step := range []string{"", "   "} {
-		if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", step); err == nil {
+		if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", "owner/project#2", step); err == nil {
 			t.Fatalf("a leaf with step %q was accepted", step)
 		}
 	}
-	if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", "planned-1"); err != nil {
+	if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", "owner/project#2", "planned-1"); err != nil {
 		t.Fatalf("a complete address was refused: %v", err)
 	}
 }
@@ -39,9 +47,10 @@ func TestAgentLogRequiresAnAddress(t *testing.T) {
 // The gateway is told the leaf and the instance identity, but NOT the pid: the
 // pid does not exist yet, and the gateway accepts it only after the agent starts.
 func TestAgentLogArgumentsNameTheIdentityWithoutThePid(t *testing.T) {
-	args := agentLogArguments("/state/registry/project/00/00/00/02/project-00000002", "instance-7", "step-3", agentTokenEnvironment, "agent-reviewer", false)
+	args := agentLogArguments("/state/registry/project/00/00/00/02/project-00000002", "owner/project#2", "instance-7", "step-3", agentTokenEnvironment, "agent-reviewer", false)
 	want := []string{
 		"-agent-leaf", "/state/registry/project/00/00/00/02/project-00000002",
+		"-agent-issue-ref", "owner/project#2",
 		"-agent-instance", "instance-7",
 		"-agent-step", "step-3",
 		"-agent-role", "agent-reviewer",
@@ -55,7 +64,7 @@ func TestAgentLogArgumentsNameTheIdentityWithoutThePid(t *testing.T) {
 			t.Fatal("the launch argv carries the pid the gateway cannot know yet")
 		}
 	}
-	observer := agentLogArguments("/leaf", "instance-8", "step-4", agentTokenEnvironment, "agent-supervisor", true)
+	observer := agentLogArguments("/leaf", "owner/project#2", "instance-8", "step-4", agentTokenEnvironment, "agent-supervisor", true)
 	if observer[len(observer)-1] != "-agent-observer" {
 		t.Fatalf("an observer launch did not carry -agent-observer: %v", observer)
 	}

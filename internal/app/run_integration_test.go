@@ -148,12 +148,12 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 		t.Fatal(e)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--registry-leaf", leaf, "--step", "fixture-step-3", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0")
+	cmd := exec.Command(binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--registry-leaf", leaf, "--issue-ref", "ayode-institute/fixture-project#2", "--step", "fixture-step-3", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0")
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 		cmd.Args = append(cmd.Args, "--review-id", "review-native", "--review-segment-id", "segment-native")
 	}
 	if jsonLaunch {
-		options := map[string]any{"config": filepath.Join(root, "agents.json"), "instructions": filepath.Join(root, "manifest.json"), "state-root": state, "sassaby-root": mount, "cwd": root, "blesbok": blesbok, "opencode": native, "offline-test": true, "live-links": true, "registry-leaf": leaf, "step": "fixture-step-3", "ready-file": readyPath, "prompt-file": filepath.Join(root, "prompt.txt"), "duration": 0}
+		options := map[string]any{"config": filepath.Join(root, "agents.json"), "instructions": filepath.Join(root, "manifest.json"), "state-root": state, "sassaby-root": mount, "cwd": root, "blesbok": blesbok, "opencode": native, "offline-test": true, "live-links": true, "registry-leaf": leaf, "issue-ref": "ayode-institute/fixture-project#2", "step": "fixture-step-3", "ready-file": readyPath, "prompt-file": filepath.Join(root, "prompt.txt"), "duration": 0}
 		if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 			options["review-id"], options["review-segment-id"] = "review-native", "segment-native"
 		}
@@ -377,10 +377,10 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	// four collections exist and name this step and the failed end state of the
 	// supervised process.
 	for collection, markers := range map[string][]string{
-		"@session":     {`"kind":"ready"`, `"step":"fixture-step-3"`},
-		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`},
-		"@tools":       {`"callId":"call_fixture"`, `"phase":"start"`, `"phase":"end"`},
-		"@supervision": {`"step":"fixture-step-3"`, `"alive":false`},
+		"@session":     {`"kind":"ready"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`},
+		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`},
+		"@tools":       {`"callId":"call_fixture"`, `"phase":"start"`, `"phase":"end"`, `"issue":"ayode-institute/fixture-project#2"`},
+		"@supervision": {`"step":"fixture-step-3"`, `"alive":false`, `"issue":"ayode-institute/fixture-project#2"`},
 	} {
 		body, e := os.ReadFile(filepath.Join(leaf, collection))
 		if e != nil {

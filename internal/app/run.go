@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/ayode-institute/klipspringer/internal/artifact"
 	"github.com/ayode-institute/klipspringer/internal/assets"
 	"github.com/ayode-institute/klipspringer/internal/capture"
@@ -81,9 +82,10 @@ func gatewaySinkArguments(endpoint string) []string {
 // identity only after the agent exists, from the launcher's control credential.
 // An observer claims a slot scoped to its instance, so it can log beside the
 // worker on the same leaf.
-func agentLogArguments(leaf, instance, step, tokenEnv, agent string, observer bool) []string {
+func agentLogArguments(leaf, issueRef, instance, step, tokenEnv, agent string, observer bool) []string {
 	args := []string{
 		"-agent-leaf", leaf,
+		"-agent-issue-ref", issueRef,
 		"-agent-instance", instance,
 		"-agent-step", step,
 		"-agent-role", agent,
@@ -95,13 +97,23 @@ func agentLogArguments(leaf, instance, step, tokenEnv, agent string, observer bo
 	return args
 }
 
+// issueRefPattern is the canonical issue address every row carries:
+// `owner/repository#number`.
+var issueRefPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
+
 // agentLogAddress applies the launch-time address rule: every run serves one
-// issue. A run without a leaf would publish no per-agent records at all, so the
-// hole is refused rather than silently left open; Blesbok refuses the same
-// launch at initialization.
-func agentLogAddress(leaf, step string) error {
+// issue, and the canonical issue is part of that address. A run without one
+// would publish rows that cannot be attributed, so the hole is refused rather
+// than silently left open; Blesbok refuses the same launch at initialization.
+func agentLogAddress(leaf, issueRef, step string) error {
 	if strings.TrimSpace(leaf) == "" {
 		return errors.New("--registry-leaf is required: a run serves one issue")
+	}
+	if strings.TrimSpace(issueRef) == "" {
+		return errors.New("--issue-ref is required: every row names its issue as owner/repository#number")
+	}
+	if !issueRefPattern.MatchString(issueRef) {
+		return fmt.Errorf("--issue-ref %q must be owner/repository#number", issueRef)
 	}
 	if strings.TrimSpace(step) == "" {
 		return errors.New("--step is required with --registry-leaf")
@@ -183,12 +195,13 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			return e
 		}
 	}
-	// The agent log is addressed by the leaf and identified by the step. A run
-	// without an address would publish no per-agent records; it is refused here
-	// before any run state or process exists.
+	// The agent log is addressed by the leaf, the canonical issue and the step. A
+	// run without an address would publish no per-agent records; it is refused
+	// here before any run state or process exists.
 	leaf := strings.TrimSpace(a.String("registry_leaf"))
+	issueRef := strings.TrimSpace(a.String("issue_ref"))
 	step := a.String("step")
-	if agentLogErr := agentLogAddress(leaf, step); agentLogErr != nil {
+	if agentLogErr := agentLogAddress(leaf, issueRef, step); agentLogErr != nil {
 		return agentLogErr
 	}
 	workspace, e := absolute(a.String("cwd"))
@@ -469,7 +482,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	gatewayReady := filepath.Join(working, "gateway-ready.json")
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
-	argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
+	argv = append(argv, agentLogArguments(leaf, issueRef, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
 	runID := a.String("attribution_run_id")
 	if runID == "" {
 		runID = run.Relative
@@ -579,21 +592,17 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	// The per-agent tool log projects the same events the collector acknowledges.
 	// It is created before the collector so no event can arrive before the
-	// observer exists; a run with no leaf writes nothing, because the record is
-	// addressed and this writer must not invent an address.
-	var sink collector.Sink = engine
-	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
-		tools := newToolsLog(leaf, run.Store, toolsIdentity{
-			Agent:    role,
-			Step:     a.String("step"),
-			Instance: filepath.Base(run.Path),
-			Run:      run.Relative,
-			Host:     run.Host,
-		}, toolsEvery)
-		go tools.Run(lifetime)
-		sink = tools.Wrap(engine)
-	}
-	c, e = collector.New(lifetime, sink, collectorToken, run.ID)
+	// observer exists.
+	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+		Issue:    issueRef,
+		Agent:    role,
+		Step:     a.String("step"),
+		Instance: filepath.Base(run.Path),
+		Run:      run.Relative,
+		Host:     run.Host,
+	}, toolsEvery)
+	go tools.Run(lifetime)
+	c, e = collector.New(lifetime, tools.Wrap(engine), collectorToken, run.ID)
 	if e != nil {
 		return e
 	}
@@ -722,7 +731,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// wedged must be detectable even while every other process in the tree is
 	// healthy. The guardian reports the child's identity asynchronously, so the
 	// pid is resolved on each sample rather than captured here as zero.
-	stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, step, filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentity{
+		Issue: issueRef, Run: run.Relative, Host: run.Host,
+		Agent: role, Step: step, Instance: filepath.Base(run.Path),
+	}, func() int { return native.Child().PID }, appendAgentRow)
 	// The gateway is closed until this declaration. It must carry the exact
 	// process identity the guardian reported, because the gateway compares it
 	// with /proc and proves the process descends from this launcher.

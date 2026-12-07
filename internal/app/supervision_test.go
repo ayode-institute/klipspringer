@@ -59,7 +59,10 @@ func TestSuperviseWritesWhatTheProcessTableSays(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		supervise(ctx, leaf, traceDir, "agent-plan-reviewer", "plan-reviewed-4", "instance-fixture", func() int { return os.Getpid() }, appendPlainRow)
+		supervise(ctx, leaf, traceDir, superviseIdentity{
+			Issue: "owner/project#2", Run: "builder/router/1-2026", Host: "builder",
+			Agent: "agent-plan-reviewer", Step: "plan-reviewed-4", Instance: "instance-fixture",
+		}, func() int { return os.Getpid() }, appendPlainRow)
 		close(done)
 	}()
 	time.Sleep(60 * time.Millisecond)
@@ -76,6 +79,9 @@ func TestSuperviseWritesWhatTheProcessTableSays(t *testing.T) {
 	}
 	if first.Agent != "agent-plan-reviewer" || first.Step != "plan-reviewed-4" || first.Instance != "instance-fixture" {
 		t.Fatalf("the row does not identify the instance: %+v", first)
+	}
+	if first.Issue != "owner/project#2" || first.Run != "builder/router/1-2026" || first.Host != "builder" {
+		t.Fatalf("the row does not identify its issue and writer: %+v", first)
 	}
 	if first.LastJournalSeq != 42 {
 		t.Fatalf("lastJournalSeq = %d, want 42", first.LastJournalSeq)
@@ -99,7 +105,10 @@ func TestSuperviseWritesNothingWithoutALeaf(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		supervise(ctx, "", t.TempDir(), "agent-plan-reviewer", "s", "instance", func() int { return os.Getpid() }, appendPlainRow)
+		supervise(ctx, "", t.TempDir(), superviseIdentity{
+			Issue: "owner/project#2", Run: "builder/router/1-2026", Host: "builder",
+			Agent: "agent-plan-reviewer", Step: "s", Instance: "instance",
+		}, func() int { return os.Getpid() }, appendPlainRow)
 		close(done)
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -147,7 +156,10 @@ func TestSuperviseLeavesAliveFalseAfterTheInstanceIsKilled(t *testing.T) {
 	}()
 
 	leaf := t.TempDir()
-	stop := startSupervise(context.Background(), leaf, t.TempDir(), "agent-plan-reviewer", "plan-reviewed-4", "instance-fixture", func() int { return command.Process.Pid }, appendPlainRow)
+	stop := startSupervise(context.Background(), leaf, t.TempDir(), superviseIdentity{
+		Issue: "owner/project#2", Run: "builder/router/1-2026", Host: "builder",
+		Agent: "agent-plan-reviewer", Step: "plan-reviewed-4", Instance: "instance-fixture",
+	}, func() int { return command.Process.Pid }, appendPlainRow)
 	waitUntil(t, func() bool {
 		body, err := os.ReadFile(filepath.Join(leaf, "@supervision"))
 		return err == nil && len(body) > 0

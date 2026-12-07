@@ -47,6 +47,9 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			// The step an instance declares was added with the per-agent logs, for
 			// the same reason: the baseline records the parser it captured.
 			delete(result, "step")
+			// The canonical issue the rows carry was added with the row-schema
+			// conformance pass, for the same reason.
+			delete(result, "issue_ref")
 			// The observer flag was added with the per-agent logs, for the same
 			// reason: the baseline records the parser it captured.
 			delete(result, "agent_observer")

@@ -61,7 +61,7 @@ func toolsFixture(t *testing.T) (string, *toolsJournal, *toolsClock, *toolsLog) 
 	records := &toolsJournal{payloads: map[int64]any{}, digests: map[int64]string{}}
 	clock := newToolsClock()
 	log := newToolsLog(leaf, records, toolsIdentity{
-		Agent: "agent-plan-reviewer", Step: "plan-reviewed-4", Instance: "034659s212925Z-513796",
+		Issue: "ayode-institute/klipspringer#2", Agent: "agent-plan-reviewer", Step: "plan-reviewed-4", Instance: "034659s212925Z-513796",
 		Run: "host/20261207/034659s212925Z-513796", Host: "host",
 	}, time.Second)
 	if log == nil {
@@ -149,7 +149,7 @@ func writeLivenessFor(t *testing.T, leaf, instance string, at time.Time, chars i
 	t.Helper()
 	row, err := rawjson.Encode(map[string]any{
 		"v":        json.Number("1"),
-		"at":       at.UTC().Format(time.RFC3339Nano),
+		"ts":       at.UTC().Format(time.RFC3339Nano),
 		"pid":      json.Number("513796"),
 		"verdict":  "working",
 		"instance": instance,
@@ -221,6 +221,9 @@ func TestToolsLogProjectsACompletedCallWithoutItsBodies(t *testing.T) {
 		}
 		if rowString(t, row, "agent") != "agent-plan-reviewer" || rowString(t, row, "step") != "plan-reviewed-4" || rowString(t, row, "instance") != "034659s212925Z-513796" {
 			t.Fatalf("the row does not identify the instance: %v", row)
+		}
+		if rowString(t, row, "issue") != "ayode-institute/klipspringer#2" || rowString(t, row, "run") != "host/20261207/034659s212925Z-513796" || rowString(t, row, "host") != "host" {
+			t.Fatalf("the row does not identify its issue and writer: %v", row)
 		}
 	}
 	if rowNumber(t, start, "srcSeq") != 1 || rowString(t, start, "srcDigest") != "digest-before" {
@@ -421,9 +424,9 @@ func TestToolLivenessSelectsTheInstancesNewestRow(t *testing.T) {
 	}
 }
 
-// The producer's stamp is "at"; the design sketch said "ts". Both are the same
-// instant, and a dead row is never a counter source.
-func TestToolLivenessStampFormsAndVerdict(t *testing.T) {
+// The schema's stamp is "ts"; a row that only carries the old "at" name is not
+// a liveness row of this contract. A dead row is never a counter source either.
+func TestToolLivenessStampAndVerdict(t *testing.T) {
 	leaf := t.TempDir()
 	now := time.Date(2026, 12, 7, 5, 2, 30, 0, time.UTC)
 	write := func(stampField, verdict string) {
@@ -448,10 +451,10 @@ func TestToolLivenessStampFormsAndVerdict(t *testing.T) {
 		t.Fatalf("the ts form read as (%d, %v), want (2216, true)", chars, ok)
 	}
 	write("at", "working")
-	if chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); !ok || chars != 2216 {
-		t.Fatalf("the at form read as (%d, %v), want (2216, true)", chars, ok)
+	if _, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); ok {
+		t.Fatal("a row without the declared ts member supplied a counter")
 	}
-	write("at", "dead")
+	write("ts", "dead")
 	if _, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); ok {
 		t.Fatal("a dead instance supplied a counter")
 	}
@@ -603,7 +606,10 @@ func TestToolsSinkCitesTheRealJournalEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	log := newToolsLog(leaf, store, toolsIdentity{Agent: "agent", Step: "step", Instance: "instance"}, time.Second)
+	log := newToolsLog(leaf, store, toolsIdentity{
+		Issue: "ayode-institute/klipspringer#2", Agent: "agent", Step: "step", Instance: "instance",
+		Run: "host/router/1", Host: "host",
+	}, time.Second)
 	if log == nil {
 		t.Fatal("a leaf did not enable the tool log")
 	}

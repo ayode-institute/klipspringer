@@ -34,6 +34,9 @@ var supervisionEvery = 10 * time.Second
 type supervisionRecord struct {
 	V                int    `json:"v"`
 	TS               string `json:"ts"`
+	Issue            string `json:"issue"`
+	Run              string `json:"run"`
+	Host             string `json:"host"`
 	Agent            string `json:"agent"`
 	Step             string `json:"step"`
 	Instance         string `json:"instance"`
@@ -46,6 +49,18 @@ type supervisionRecord struct {
 	OpenFiles        int    `json:"openFiles"`
 }
 
+// superviseIdentity is the identity every row of one instance's supervision
+// carries: the canonical issue, the writer's run and host, and the instance the
+// observed process belongs to.
+type superviseIdentity struct {
+	Issue    string
+	Run      string
+	Host     string
+	Agent    string
+	Step     string
+	Instance string
+}
+
 // startSupervise starts the independent observer on the supervisor's own timer
 // and returns a stop function that writes the closing row and waits for it.
 //
@@ -53,7 +68,7 @@ type supervisionRecord struct {
 // the point: a closing row written before the kill says alive:true, and a reader
 // would then have to infer the end from silence — exactly the inference this
 // record exists to remove.
-func startSupervise(parent context.Context, leaf, traceDir, role, step, instance string, pid func() int, appendRow func(string, any) error) func() {
+func startSupervise(parent context.Context, leaf, traceDir string, identity superviseIdentity, pid func() int, appendRow func(string, any) error) func() {
 	if strings.TrimSpace(leaf) == "" {
 		return func() {}
 	}
@@ -61,7 +76,7 @@ func startSupervise(parent context.Context, leaf, traceDir, role, step, instance
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		supervise(ctx, leaf, traceDir, role, step, instance, pid, appendRow)
+		supervise(ctx, leaf, traceDir, identity, pid, appendRow)
 	}()
 	var once sync.Once
 	return func() {
@@ -104,7 +119,7 @@ func appendAgentRow(path string, row any) error {
 // does not know its address must not invent one. The last row is written on the way
 // out, so a reader always learns that the instance stopped rather than inferring it
 // from silence.
-func supervise(ctx context.Context, leaf, traceDir, role, step, instance string, pid func() int, appendRow func(string, any) error) {
+func supervise(ctx context.Context, leaf, traceDir string, identity superviseIdentity, pid func() int, appendRow func(string, any) error) {
 	// A run with no leaf writes nothing. The guard lives here as well as at the
 	// caller: filepath.Join("", "@supervision") is a relative path, and a test or
 	// a misconfigured launch must not append into whatever directory it happens
@@ -121,9 +136,12 @@ func supervise(ctx context.Context, leaf, traceDir, role, step, instance string,
 		record := supervisionRecord{
 			V:        1,
 			TS:       time.Now().UTC().Format(time.RFC3339Nano),
-			Agent:    role,
-			Step:     step,
-			Instance: instance,
+			Issue:    identity.Issue,
+			Run:      identity.Run,
+			Host:     identity.Host,
+			Agent:    identity.Agent,
+			Step:     identity.Step,
+			Instance: identity.Instance,
 			PID:      target,
 		}
 		record.RSSBytes, record.CPUTicks, record.Alive = processStats(target)

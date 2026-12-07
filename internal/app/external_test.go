@@ -25,7 +25,7 @@ func TestExternalAgentReadsTheSessionReadyRow(t *testing.T) {
 	}
 	row, err := json.Marshal(map[string]any{
 		"kind": "ready", "agent": "reviewer", "step": "step-1",
-		"instance": "instance-1", "issue": 1,
+		"instance": "instance-1", "issue": "owner/project#1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestExternalAgentReadsTheSessionReadyRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a complete external identity was refused: %v", err)
 	}
-	if gotLeaf != leaf || identity.Agent != "reviewer" || identity.Instance != "instance-1" || identity.Issue != 1 {
+	if gotLeaf != leaf || identity.Agent != "reviewer" || identity.Instance != "instance-1" || identity.Issue != "owner/project#1" {
 		t.Fatalf("external identity = %q %+v", gotLeaf, identity)
 	}
 	// The address is required, the step is required, and a leaf outside the
