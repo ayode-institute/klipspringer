@@ -95,18 +95,18 @@ func agentLogArguments(leaf, instance, step, tokenEnv, agent string, observer bo
 	return args
 }
 
-// agentLogEnabledFor applies the launch-time identity rule: a leaf requests the
-// agent log, and a leaf without a step is an incomplete identity. Blesbok
-// refuses that launch at initialization; refusing it here names the missing
-// argument before any run state or process exists.
-func agentLogEnabledFor(leaf, step string) (bool, error) {
-	if leaf == "" {
-		return false, nil
+// agentLogAddress applies the launch-time address rule: every run serves one
+// issue. A run without a leaf would publish no per-agent records at all, so the
+// hole is refused rather than silently left open; Blesbok refuses the same
+// launch at initialization.
+func agentLogAddress(leaf, step string) error {
+	if strings.TrimSpace(leaf) == "" {
+		return errors.New("--registry-leaf is required: a run serves one issue")
 	}
 	if strings.TrimSpace(step) == "" {
-		return false, errors.New("--step is required when --registry-leaf is set")
+		return errors.New("--step is required with --registry-leaf")
 	}
-	return true, nil
+	return nil
 }
 
 // declareAgent opens the gateway gate. It names the process exactly as the
@@ -183,14 +183,12 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			return e
 		}
 	}
-	// The agent log is addressed by the leaf and identified by the step. Blesbok
-	// refuses an agent-log launch without a step before the router exists, so a
-	// leaf without one is a launch error here rather than a silent downgrade to
-	// a gateway that publishes no agent log.
+	// The agent log is addressed by the leaf and identified by the step. A run
+	// without an address would publish no per-agent records; it is refused here
+	// before any run state or process exists.
 	leaf := strings.TrimSpace(a.String("registry_leaf"))
 	step := a.String("step")
-	agentLogEnabled, agentLogErr := agentLogEnabledFor(leaf, step)
-	if agentLogErr != nil {
+	if agentLogErr := agentLogAddress(leaf, step); agentLogErr != nil {
 		return agentLogErr
 	}
 	workspace, e := absolute(a.String("cwd"))
@@ -207,6 +205,12 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	mount, e := absolute(a.String("sassaby_root"))
 	if e != nil {
 		return e
+	}
+	if !filepath.IsAbs(leaf) || filepath.Clean(leaf) != leaf {
+		return errors.New("--registry-leaf must be a clean absolute path")
+	}
+	if leaf == mount || !within(leaf, mount) {
+		return errors.New("--registry-leaf must lie inside --sassaby-root")
 	}
 	inputs, e := configuration.SnapshotInputs(ctx, a)
 	if e != nil {
@@ -239,11 +243,9 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	secretNames := map[string]bool{}
-	if agentLogEnabled {
-		// The control credential reaches the gateway only, never OpenCode, and
-		// its name is redacted from everything this run persists.
-		secretNames[agentTokenEnvironment] = true
-	}
+	// The control credential reaches the gateway only, never OpenCode, and its
+	// name is redacted from everything this run persists.
+	secretNames[agentTokenEnvironment] = true
 	for _, name := range strings.Split(a.String("redact_env"), ",") {
 		if name != "" {
 			secretNames[name] = true
@@ -287,12 +289,9 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	agentToken := ""
-	if agentLogEnabled {
-		agentToken, e = secret(agentTokenEnvironment)
-		if e != nil {
-			return e
-		}
+	agentToken, e := secret(agentTokenEnvironment)
+	if e != nil {
+		return e
 	}
 	secrets := []string{gatewayToken, collectorToken, password, "opencode:" + password}
 	if agentToken != "" {
@@ -461,20 +460,16 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// The token reaches the gateway through its environment, never argv, and
 	// names an environment variable rather than carrying a value.
 	gatewayEnv[collectorTokenEnvironment] = collectorToken
-	if agentLogEnabled {
-		// Deliberately after nativeEnv was copied into gatewayEnv: OpenCode does
-		// not receive the credential that may declare a process identity.
-		gatewayEnv[agentTokenEnvironment] = agentToken
-	}
+	// Deliberately after nativeEnv was copied into gatewayEnv: OpenCode does not
+	// receive the credential that may declare a process identity.
+	gatewayEnv[agentTokenEnvironment] = agentToken
 	if a.Bool("offline_test") {
 		gatewayEnv["MODEL_CATALOG_MODE"] = "offline"
 	}
 	gatewayReady := filepath.Join(working, "gateway-ready.json")
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
-	if agentLogEnabled {
-		argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
-	}
+	argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
 	runID := a.String("attribution_run_id")
 	if runID == "" {
 		runID = run.Relative
@@ -648,11 +643,6 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		_, attachErr := api(ctx, gatewayAddress, "/v1/run/events", "Bearer "+gatewayToken, map[string]any{"version": 1, "event_id": "klipspringer-attached", "kind": "orchestrator_attached", "data": map[string]any{"run": run.Relative}})
 		return attachErr
 	}
-	if !agentLogEnabled {
-		if e = recordAttached(); e != nil {
-			return e
-		}
-	}
 	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
 		return e
 	}
@@ -732,32 +722,28 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// wedged must be detectable even while every other process in the tree is
 	// healthy. The guardian reports the child's identity asynchronously, so the
 	// pid is resolved on each sample rather than captured here as zero.
-	if leaf != "" {
-		stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, step, filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, step, filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	// The gateway is closed until this declaration. It must carry the exact
+	// process identity the guardian reported, because the gateway compares it
+	// with /proc and proves the process descends from this launcher.
+	identityValue, waitErr := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
+		identity := native.Child()
+		return identity, identity.PID > 0, nil
+	})
+	if waitErr != nil {
+		return waitErr
 	}
-	if agentLogEnabled {
-		// The gateway is closed until this declaration. It must carry the exact
-		// process identity the guardian reported, because the gateway compares it
-		// with /proc and proves the process descends from this launcher.
-		identityValue, waitErr := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
-			identity := native.Child()
-			return identity, identity.PID > 0, nil
-		})
-		if waitErr != nil {
-			return waitErr
-		}
-		identity, ok := identityValue.(owned.Identity)
-		if !ok {
-			return ErrOperation
-		}
-		if e = declareAgent(ctx, gatewayAddress, agentToken, identity); e != nil {
-			return errors.Join(errors.New("declare the agent identity"), e)
-		}
-		// The attachment event is an endpoint request too; it can only be sent
-		// once the gate has opened.
-		if e = recordAttached(); e != nil {
-			return e
-		}
+	identity, ok := identityValue.(owned.Identity)
+	if !ok {
+		return ErrOperation
+	}
+	if e = declareAgent(ctx, gatewayAddress, agentToken, identity); e != nil {
+		return errors.Join(errors.New("declare the agent identity"), e)
+	}
+	// The attachment event is an endpoint request too; it can only be sent once
+	// the gate has opened.
+	if e = recordAttached(); e != nil {
+		return e
 	}
 	address, e := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
 		m := runtimeURL.Find(native.Prefix("stdout"))
@@ -837,7 +823,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if _, e = run.Store.Emit("session.created", session, "session.created"); e != nil {
 		return e
 	}
-	identity, e := owned.Current()
+	identity, e = owned.Current()
 	if e != nil {
 		return e
 	}

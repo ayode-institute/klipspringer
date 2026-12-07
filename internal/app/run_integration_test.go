@@ -49,6 +49,12 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	if e := os.Chmod(root, 0700); e != nil {
 		t.Fatal(e)
 	}
+	// Every run serves one issue. The leaf is the instance's address, not a
+	// test-only decoration: it is what makes @tools/@liveness/@supervision exist.
+	leaf := filepath.Join(mount, "fixture-project", "00", "00", "00", "02", "fixture-project-00000002")
+	if e := os.MkdirAll(leaf, 0700); e != nil {
+		t.Fatal(e)
+	}
 	var calls atomic.Int64
 	var parameterSeen atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,12 +148,12 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 		t.Fatal(e)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0")
+	cmd := exec.Command(binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--registry-leaf", leaf, "--step", "fixture-step-3", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0")
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 		cmd.Args = append(cmd.Args, "--review-id", "review-native", "--review-segment-id", "segment-native")
 	}
 	if jsonLaunch {
-		options := map[string]any{"config": filepath.Join(root, "agents.json"), "instructions": filepath.Join(root, "manifest.json"), "state-root": state, "sassaby-root": mount, "cwd": root, "blesbok": blesbok, "opencode": native, "offline-test": true, "live-links": true, "ready-file": readyPath, "prompt-file": filepath.Join(root, "prompt.txt"), "duration": 0}
+		options := map[string]any{"config": filepath.Join(root, "agents.json"), "instructions": filepath.Join(root, "manifest.json"), "state-root": state, "sassaby-root": mount, "cwd": root, "blesbok": blesbok, "opencode": native, "offline-test": true, "live-links": true, "registry-leaf": leaf, "step": "fixture-step-3", "ready-file": readyPath, "prompt-file": filepath.Join(root, "prompt.txt"), "duration": 0}
 		if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 			options["review-id"], options["review-segment-id"] = "review-native", "segment-native"
 		}
@@ -366,6 +372,25 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	}
 	if !denialObserved {
 		t.Fatal("denied session context not captured")
+	}
+	// The issue leaf is the per-agent address: the run is only complete if the
+	// four collections exist and name this step and the failed end state of the
+	// supervised process.
+	for collection, markers := range map[string][]string{
+		"@session":     {`"kind":"ready"`, `"step":"fixture-step-3"`},
+		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`},
+		"@tools":       {`"callId":"call_fixture"`, `"phase":"start"`, `"phase":"end"`},
+		"@supervision": {`"step":"fixture-step-3"`, `"alive":false`},
+	} {
+		body, e := os.ReadFile(filepath.Join(leaf, collection))
+		if e != nil {
+			t.Fatalf("%s was not published: %v", collection, e)
+		}
+		for _, marker := range markers {
+			if !strings.Contains(string(body), marker) {
+				t.Fatalf("%s is missing %s:\n%s", collection, marker, body)
+			}
+		}
 	}
 	verifyStatelessGateway(t, ready["blesbokRunDir"].(string))
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {

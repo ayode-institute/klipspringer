@@ -19,21 +19,20 @@ import (
 	"github.com/ayode-institute/klipspringer/owned"
 )
 
-// The step is part of the agent-log identity and is required at initialization.
+// Every run serves one issue: a leaf and a step are required at initialization.
 // A leaf without one is a launch error, not a silent downgrade: Blesbok refuses
 // the same launch before its router exists.
-func TestAgentLogRequiresAStepAtInitialization(t *testing.T) {
-	if enabled, err := agentLogEnabledFor("", ""); err != nil || enabled {
-		t.Fatalf("a run with no leaf enabled the agent log: %v %v", enabled, err)
+func TestAgentLogRequiresAnAddress(t *testing.T) {
+	if err := agentLogAddress("", ""); err == nil {
+		t.Fatal("a run with no leaf was accepted")
 	}
 	for _, step := range []string{"", "   "} {
-		enabled, err := agentLogEnabledFor("/state/registry/project/00/00/00/02/project-00000002", step)
-		if err == nil || enabled {
-			t.Fatalf("a leaf with step %q was accepted: enabled=%v err=%v", step, enabled, err)
+		if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", step); err == nil {
+			t.Fatalf("a leaf with step %q was accepted", step)
 		}
 	}
-	if enabled, err := agentLogEnabledFor("/state/registry/project/00/00/00/02/project-00000002", "planned-1"); err != nil || !enabled {
-		t.Fatalf("a complete identity was refused: enabled=%v err=%v", enabled, err)
+	if err := agentLogAddress("/state/registry/project/00/00/00/02/project-00000002", "planned-1"); err != nil {
+		t.Fatalf("a complete address was refused: %v", err)
 	}
 }
 

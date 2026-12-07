@@ -114,6 +114,8 @@ klipspringer run \
   --state-root "$HOME/.local/state/klipspringer" \
   --sassaby-root "$HOME/.local/state/klipspringer/sassaby" \
   --cwd /path/to/workspace \
+  --registry-leaf "$HOME/.local/state/klipspringer/sassaby/project/00/00/00/42/project-00000042" \
+  --step planned-1 \
   --prompt-file /path/to/prompt.txt \
   --ready-file /path/to/private/ready.json
 ```
@@ -143,6 +145,8 @@ For example:
     "state-root": "/private/runtime",
     "sassaby-root": "/private/sassaby",
     "cwd": "/workspace/project",
+    "registry-leaf": "/private/sassaby/project/00/00/00/42/project-00000042",
+    "step": "planned-1",
     "ready-file": "/private/ready.json"
   },
   "parameters": {"task": "Review the selected change"}
@@ -191,7 +195,7 @@ Additional options:
 | `--permissions PATH` | External JSON array of OpenCode permission rules for the selected agent |
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
-| `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent `@tools` and `@supervision` rows; absent, neither is written |
+| `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent rows; required for every run |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
 | `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
@@ -390,9 +394,9 @@ file descriptors are checked against approved roots. These roots authorize reads
 keep them narrow. File references can point to files changed concurrently, so
 hashes describe the captured bytes, not a filesystem snapshot transaction.
 
-When the launcher supplies `--registry-leaf`, two per-agent collections are
-appended through Sassaby's `[_count]` selector into that issue leaf, one file
-per collection:
+Every run supplies `--registry-leaf` and `--step`; two per-agent collections
+Klipspringer owns are appended through Sassaby's `[_count]` selector into that
+issue leaf, one file per collection:
 
 - `<leaf>/@tools` — one row per tool-call phase (`start | input | end`). A row
   projected from the journal cites `srcSeq` and the digest of the journaled
@@ -407,8 +411,8 @@ per collection:
   been stopped so the last row states the end rather than racing it.
 
 The leaf is an argument, never derived here: a run that is not told where to
-write produces neither collection. The leaf is a Sassaby leaf, and both the
-append and the read are Sassaby operations: a reader opens
+write is refused, because an instance serves one issue. The leaf is a Sassaby
+leaf, and both the append and the read are Sassaby operations: a reader opens
 `@<collection>[_last]` and decodes the first JSON value. Sassaby appends the
 collection's `_metadata` version record to that view; it is a trailer, not a
 row. When `--step` is supplied, Klipspringer enables Blesbok's agent log on that
