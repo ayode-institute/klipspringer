@@ -200,6 +200,7 @@ Additional options:
 | `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent rows; required for every run |
 | `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required with `--registry-leaf` and checked against the leaf |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
+| `--ready-file PATH` | The readiness document this run publishes; in agent-log mode its absolute path is recorded as `readyFile` on the `@session` ready row so an external supervisor can steer the instance |
 | `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
@@ -415,8 +416,11 @@ canonical `issue`, the writer's `run` and `host`, and the instance's `step`,
   process, every 10 s, plus a closing row written after the instance tree has
   been stopped so the last row states the end rather than racing it.
 
-The leaf is an argument, never derived here: a run that is not told where to
-write is refused, because an instance serves one issue. The leaf is a Sassaby
+The `@session` ready row records the absolute `readyFile` the launcher supplied,
+so a supervisor that knows only the Sassaby mount can find the instance's control
+handle through `_live/<key>` → leaf → `@session`. The leaf is an argument, never
+derived here: a run that is not told where to write is refused, because an
+instance serves one issue. The leaf is a Sassaby
 leaf, and both the append and the read are Sassaby operations: a reader opens
 `@<collection>[_last]` and decodes the first JSON value. Sassaby appends the
 collection's `_metadata` version record to that view; it is a trailer, not a

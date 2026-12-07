@@ -82,7 +82,7 @@ func gatewaySinkArguments(endpoint string) []string {
 // identity only after the agent exists, from the launcher's control credential.
 // An observer claims a slot scoped to its instance, so it can log beside the
 // worker on the same leaf.
-func agentLogArguments(leaf, issueRef, instance, step, tokenEnv, agent string, observer bool) []string {
+func agentLogArguments(leaf, issueRef, readyFile, instance, step, tokenEnv, agent string, observer bool) []string {
 	args := []string{
 		"-agent-leaf", leaf,
 		"-agent-issue-ref", issueRef,
@@ -90,6 +90,12 @@ func agentLogArguments(leaf, issueRef, instance, step, tokenEnv, agent string, o
 		"-agent-step", step,
 		"-agent-role", agent,
 		"-agent-token-env", tokenEnv,
+	}
+	// The readiness document is the external supervisor's control handle. It is
+	// recorded only when the launcher wrote one; an instance without it is still
+	// logged, but it cannot be steered from its leaf alone.
+	if readyFile != "" {
+		args = append(args, "-agent-ready-file", readyFile)
 	}
 	if observer {
 		args = append(args, "-agent-observer")
@@ -482,7 +488,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	gatewayReady := filepath.Join(working, "gateway-ready.json")
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
-	argv = append(argv, agentLogArguments(leaf, issueRef, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
+	argv = append(argv, agentLogArguments(leaf, issueRef, a.String("ready_file"), filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
 	runID := a.String("attribution_run_id")
 	if runID == "" {
 		runID = run.Relative

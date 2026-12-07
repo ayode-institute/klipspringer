@@ -47,7 +47,7 @@ func TestAgentLogRequiresAnAddress(t *testing.T) {
 // The gateway is told the leaf and the instance identity, but NOT the pid: the
 // pid does not exist yet, and the gateway accepts it only after the agent starts.
 func TestAgentLogArgumentsNameTheIdentityWithoutThePid(t *testing.T) {
-	args := agentLogArguments("/state/registry/project/00/00/00/02/project-00000002", "owner/project#2", "instance-7", "step-3", agentTokenEnvironment, "agent-reviewer", false)
+	args := agentLogArguments("/state/registry/project/00/00/00/02/project-00000002", "owner/project#2", "/state/step/ready.json", "instance-7", "step-3", agentTokenEnvironment, "agent-reviewer", false)
 	want := []string{
 		"-agent-leaf", "/state/registry/project/00/00/00/02/project-00000002",
 		"-agent-issue-ref", "owner/project#2",
@@ -55,6 +55,7 @@ func TestAgentLogArgumentsNameTheIdentityWithoutThePid(t *testing.T) {
 		"-agent-step", "step-3",
 		"-agent-role", "agent-reviewer",
 		"-agent-token-env", agentTokenEnvironment,
+		"-agent-ready-file", "/state/step/ready.json",
 	}
 	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("agent-log arguments = %v, want %v", args, want)
@@ -64,7 +65,7 @@ func TestAgentLogArgumentsNameTheIdentityWithoutThePid(t *testing.T) {
 			t.Fatal("the launch argv carries the pid the gateway cannot know yet")
 		}
 	}
-	observer := agentLogArguments("/leaf", "owner/project#2", "instance-8", "step-4", agentTokenEnvironment, "agent-supervisor", true)
+	observer := agentLogArguments("/leaf", "owner/project#2", "", "instance-8", "step-4", agentTokenEnvironment, "agent-supervisor", true)
 	if observer[len(observer)-1] != "-agent-observer" {
 		t.Fatalf("an observer launch did not carry -agent-observer: %v", observer)
 	}
