@@ -46,6 +46,12 @@ const SupportedOpenCode = "2.4.2"
 const (
 	blesbokEventsPath         = "/blesbok-events"
 	collectorTokenEnvironment = "KLIP_COLLECTOR_TOKEN"
+	// agentTokenEnvironment names the control credential that may declare the
+	// agent identity. It is separate from the gateway token because OpenCode
+	// holds the gateway token: the agent must not be able to declare a process.
+	agentTokenEnvironment = "KLIP_AGENT_TOKEN"
+	// agentDeclarationPath is the gateway route that accepts the deferred pid.
+	agentDeclarationPath = "/v1/agent"
 )
 
 // gatewaySinkArguments names the collector as the gateway's record sink. The
@@ -68,6 +74,34 @@ func gatewaySinkArguments(endpoint string) []string {
 		return nil
 	}
 	return []string{"-record-sink", endpoint + blesbokEventsPath, "-record-sink-token-env", collectorTokenEnvironment}
+}
+
+// agentLogArguments names the per-agent identity the gateway publishes. The pid
+// is deliberately absent: the gateway starts CLOSED and accepts the process
+// identity only after the agent exists, from the launcher's control credential.
+func agentLogArguments(leaf, instance, step, tokenEnv string) []string {
+	return []string{
+		"-agent-leaf", leaf,
+		"-agent-instance", instance,
+		"-agent-step", step,
+		"-agent-token-env", tokenEnv,
+	}
+}
+
+// declareAgent opens the gateway gate. It names the process exactly as the
+// guardian reported it: pid, /proc start ticks and boot id. The control token is
+// the launcher's, not the gateway token OpenCode holds.
+func declareAgent(ctx context.Context, gateway, token string, identity owned.Identity) error {
+	if identity.PID <= 0 || identity.TicksSinceBoot == "" || identity.BootID == "" {
+		return ErrOperation
+	}
+	_, err := api(ctx, gateway, agentDeclarationPath, "Bearer "+token, map[string]any{
+		"version":     1,
+		"pid":         identity.PID,
+		"start_ticks": identity.TicksSinceBoot,
+		"boot_id":     identity.BootID,
+	})
+	return err
 }
 
 var runtimeURL = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+`)
@@ -128,6 +162,16 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			return e
 		}
 	}
+	// The agent log is enabled only when the launcher supplies the whole
+	// identity it is addressed by. Blesbok's agent-log contract requires a step,
+	// so a leaf without one stays the off state rather than launching a gateway
+	// that cannot publish a valid ready row.
+	leaf := strings.TrimSpace(a.String("registry_leaf"))
+	step := a.String("step")
+	agentLogEnabled := leaf != "" && step != ""
+	if leaf != "" && step == "" {
+		_, _ = os.Stderr.WriteString("klipspringer: agent log disabled: --step is required with --registry-leaf\n")
+	}
 	workspace, e := absolute(a.String("cwd"))
 	if e != nil {
 		return e
@@ -174,6 +218,11 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	secretNames := map[string]bool{}
+	if agentLogEnabled {
+		// The control credential reaches the gateway only, never OpenCode, and
+		// its name is redacted from everything this run persists.
+		secretNames[agentTokenEnvironment] = true
+	}
 	for _, name := range strings.Split(a.String("redact_env"), ",") {
 		if name != "" {
 			secretNames[name] = true
@@ -217,7 +266,17 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
+	agentToken := ""
+	if agentLogEnabled {
+		agentToken, e = secret(agentTokenEnvironment)
+		if e != nil {
+			return e
+		}
+	}
 	secrets := []string{gatewayToken, collectorToken, password, "opencode:" + password}
+	if agentToken != "" {
+		secrets = append(secrets, agentToken)
+	}
 	names := []string{}
 	for name := range secretNames {
 		names = append(names, name)
@@ -381,12 +440,20 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// The token reaches the gateway through its environment, never argv, and
 	// names an environment variable rather than carrying a value.
 	gatewayEnv[collectorTokenEnvironment] = collectorToken
+	if agentLogEnabled {
+		// Deliberately after nativeEnv was copied into gatewayEnv: OpenCode does
+		// not receive the credential that may declare a process identity.
+		gatewayEnv[agentTokenEnvironment] = agentToken
+	}
 	if a.Bool("offline_test") {
 		gatewayEnv["MODEL_CATALOG_MODE"] = "offline"
 	}
 	gatewayReady := filepath.Join(working, "gateway-ready.json")
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
+	if agentLogEnabled {
+		argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment)...)
+	}
 	runID := a.String("attribution_run_id")
 	if runID == "" {
 		runID = run.Relative
@@ -548,12 +615,22 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
+	// The review proxy rewrites gatewayURL for OpenCode. The control calls below
+	// address the gateway itself, which is the only listener that can verify the
+	// agent identity and accept the attachment.
+	gatewayAddress := gatewayURL
 	gatewayDir, e = stringField(gateway, "trace_dir")
 	if e != nil || !within(gatewayDir, state) {
 		return ErrOperation
 	}
-	if _, e = api(ctx, gatewayURL, "/v1/run/events", "Bearer "+gatewayToken, map[string]any{"version": 1, "event_id": "klipspringer-attached", "kind": "orchestrator_attached", "data": map[string]any{"run": run.Relative}}); e != nil {
-		return e
+	recordAttached := func() error {
+		_, attachErr := api(ctx, gatewayAddress, "/v1/run/events", "Bearer "+gatewayToken, map[string]any{"version": 1, "event_id": "klipspringer-attached", "kind": "orchestrator_attached", "data": map[string]any{"run": run.Relative}})
+		return attachErr
+	}
+	if !agentLogEnabled {
+		if e = recordAttached(); e != nil {
+			return e
+		}
 	}
 	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
 		return e
@@ -570,7 +647,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	defer installation.Release()
-	forwarder, gatewayURL, e = reviewproxy.Start(gatewayURL, gatewayToken, reviewID, reviewSegmentID, run.Store)
+	forwarder, gatewayURL, e = reviewproxy.Start(gatewayAddress, gatewayToken, reviewID, reviewSegmentID, run.Store)
 	if e != nil {
 		return e
 	}
@@ -634,8 +711,32 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// wedged must be detectable even while every other process in the tree is
 	// healthy. The guardian reports the child's identity asynchronously, so the
 	// pid is resolved on each sample rather than captured here as zero.
-	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
-		stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, a.String("step"), filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	if leaf != "" {
+		stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, step, filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	}
+	if agentLogEnabled {
+		// The gateway is closed until this declaration. It must carry the exact
+		// process identity the guardian reported, because the gateway compares it
+		// with /proc and proves the process descends from this launcher.
+		identityValue, waitErr := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
+			identity := native.Child()
+			return identity, identity.PID > 0, nil
+		})
+		if waitErr != nil {
+			return waitErr
+		}
+		identity, ok := identityValue.(owned.Identity)
+		if !ok {
+			return ErrOperation
+		}
+		if e = declareAgent(ctx, gatewayAddress, agentToken, identity); e != nil {
+			return errors.Join(errors.New("declare the agent identity"), e)
+		}
+		// The attachment event is an endpoint request too; it can only be sent
+		// once the gate has opened.
+		if e = recordAttached(); e != nil {
+			return e
+		}
 	}
 	address, e := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
 		m := runtimeURL.Find(native.Prefix("stdout"))
