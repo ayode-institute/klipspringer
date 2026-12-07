@@ -88,6 +88,7 @@ var specs = map[string][]Spec{
 		{Name: "capture-root", Key: "capture_root", Kind: "append", Required: false, Default: []string{}, Choices: nil},
 		{Name: "registry-leaf", Key: "registry_leaf", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "step", Key: "step", Kind: "string", Required: false, Default: "", Choices: nil},
+		{Name: "agent-observer", Key: "agent_observer", Kind: "bool", Required: false, Default: false, Choices: nil},
 		{Name: "prompt-file", Key: "prompt_file", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "duration", Key: "duration", Kind: "float", Required: false, Default: 0, Choices: nil},

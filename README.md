@@ -193,6 +193,7 @@ Additional options:
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent `@tools` and `@supervision` rows; absent, neither is written |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
+| `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
 

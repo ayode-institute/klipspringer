@@ -142,12 +142,17 @@ func liveEvent(t *testing.T, eventType string, data map[string]any) map[string]a
 
 func writeLiveness(t *testing.T, leaf string, at time.Time, chars int64) {
 	t.Helper()
+	writeLivenessFor(t, leaf, "034659s212925Z-513796", at, chars)
+}
+
+func writeLivenessFor(t *testing.T, leaf, instance string, at time.Time, chars int64) {
+	t.Helper()
 	row, err := rawjson.Encode(map[string]any{
 		"v":        json.Number("1"),
 		"at":       at.UTC().Format(time.RFC3339Nano),
 		"pid":      json.Number("513796"),
 		"verdict":  "working",
-		"instance": "034659s212925Z-513796",
+		"instance": instance,
 		"sinceStart": map[string]any{
 			"reasoningChars": json.Number("10963"),
 			"contentChars":   json.Number("0"),
@@ -163,6 +168,17 @@ func writeLiveness(t *testing.T, leaf string, at time.Time, chars int64) {
 	}
 	body := append(append(row, '\n'), append(meta, '\n')...)
 	if err := os.WriteFile(filepath.Join(leaf, "@liveness[_last]"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(leaf, "@liveness"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(append(row, '\n')); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -386,6 +402,25 @@ func TestToolsLogIgnoresAStaleLivenessRecord(t *testing.T) {
 	}
 }
 
+// Worker and observer instances share the leaf. `[_last]` names the newest row
+// of the collection, so a reader must select its own instance rather than the
+// row that happens to be last.
+func TestToolLivenessSelectsTheInstancesNewestRow(t *testing.T) {
+	leaf := t.TempDir()
+	now := time.Date(2026, 12, 7, 5, 2, 30, 0, time.UTC)
+	writeLivenessFor(t, leaf, "worker-instance", now.Add(-time.Second), 100)
+	writeLivenessFor(t, leaf, "observer-instance", now, 9000)
+
+	chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "worker-instance", now)
+	if !ok || chars != 100 {
+		t.Fatalf("worker liveness = (%d, %v), want (100, true)", chars, ok)
+	}
+	chars, ok = readToolLiveness(filepath.Join(leaf, "@liveness"), "observer-instance", now)
+	if !ok || chars != 9000 {
+		t.Fatalf("observer liveness = (%d, %v), want (9000, true)", chars, ok)
+	}
+}
+
 // The producer's stamp is "at"; the design sketch said "ts". Both are the same
 // instant, and a dead row is never a counter source.
 func TestToolLivenessStampFormsAndVerdict(t *testing.T) {
@@ -396,6 +431,7 @@ func TestToolLivenessStampFormsAndVerdict(t *testing.T) {
 			"v":        json.Number("1"),
 			stampField: now.Add(-time.Second).Format(time.RFC3339),
 			"verdict":  verdict,
+			"instance": "instance-fixture",
 			"sinceStart": map[string]any{
 				"toolArgChars": json.Number("2216"),
 			},
@@ -408,15 +444,15 @@ func TestToolLivenessStampFormsAndVerdict(t *testing.T) {
 		}
 	}
 	write("ts", "working")
-	if chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), now); !ok || chars != 2216 {
+	if chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); !ok || chars != 2216 {
 		t.Fatalf("the ts form read as (%d, %v), want (2216, true)", chars, ok)
 	}
 	write("at", "working")
-	if chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), now); !ok || chars != 2216 {
+	if chars, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); !ok || chars != 2216 {
 		t.Fatalf("the at form read as (%d, %v), want (2216, true)", chars, ok)
 	}
 	write("at", "dead")
-	if _, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), now); ok {
+	if _, ok := readToolLiveness(filepath.Join(leaf, "@liveness"), "instance-fixture", now); ok {
 		t.Fatal("a dead instance supplied a counter")
 	}
 }

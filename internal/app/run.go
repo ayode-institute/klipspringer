@@ -79,13 +79,20 @@ func gatewaySinkArguments(endpoint string) []string {
 // agentLogArguments names the per-agent identity the gateway publishes. The pid
 // is deliberately absent: the gateway starts CLOSED and accepts the process
 // identity only after the agent exists, from the launcher's control credential.
-func agentLogArguments(leaf, instance, step, tokenEnv string) []string {
-	return []string{
+// An observer claims a slot scoped to its instance, so it can log beside the
+// worker on the same leaf.
+func agentLogArguments(leaf, instance, step, tokenEnv, agent string, observer bool) []string {
+	args := []string{
 		"-agent-leaf", leaf,
 		"-agent-instance", instance,
 		"-agent-step", step,
+		"-agent-role", agent,
 		"-agent-token-env", tokenEnv,
 	}
+	if observer {
+		args = append(args, "-agent-observer")
+	}
+	return args
 }
 
 // agentLogEnabledFor applies the launch-time identity rule: a leaf requests the
@@ -466,7 +473,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
 	if agentLogEnabled {
-		argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment)...)
+		argv = append(argv, agentLogArguments(leaf, filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
 	}
 	runID := a.String("attribution_run_id")
 	if runID == "" {

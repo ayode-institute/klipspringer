@@ -542,32 +542,24 @@ func (t *toolsLog) Failures() int {
 // livenessLocked reads the progress counter from the same leaf. The record is
 // Blesbok's: this writer consumes it and never recomputes its source.
 func (t *toolsLog) livenessLocked() (int64, bool) {
-	return readToolLiveness(filepath.Join(t.leaf, "@liveness"), t.now())
+	return readToolLiveness(filepath.Join(t.leaf, "@liveness"), t.identity.Instance, t.now())
 }
 
-func readToolLiveness(path string, now time.Time) (int64, bool) {
-	// `@liveness[_last]` is Sassaby's native boundary read: one row followed by
-	// the collection's version trailer. Decode the first JSON value and stop; the
-	// trailer is the file's version, not a row, and is deliberately left unread.
-	file, err := os.Open(path + "[_last]")
-	if err != nil {
-		return 0, false
-	}
-	defer file.Close()
-	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
-	decoder.UseNumber()
-	var row struct {
-		TS         string `json:"ts"`
-		At         string `json:"at"`
-		Verdict    string `json:"verdict"`
-		SinceStart struct {
-			ToolArgChars json.Number `json:"toolArgChars"`
-		} `json:"sinceStart"`
-	}
-	if err := decoder.Decode(&row); err != nil {
-		return 0, false
-	}
-	if row.Verdict == "dead" {
+// toolLiveness is the slice of a liveness row this writer needs. The instance is
+// not optional: worker and observer instances share the leaf, and a row that
+// cannot name its instance cannot be attributed to this call.
+type toolLiveness struct {
+	TS         string `json:"ts"`
+	At         string `json:"at"`
+	Verdict    string `json:"verdict"`
+	Instance   string `json:"instance"`
+	SinceStart struct {
+		ToolArgChars json.Number `json:"toolArgChars"`
+	} `json:"sinceStart"`
+}
+
+func (row toolLiveness) chars(instance string, now time.Time) (int64, bool) {
+	if row.Instance != instance || row.Verdict == "dead" {
 		return 0, false
 	}
 	// Blesbok stamps rows with "at"; the design sketch used "ts". Accept either:
@@ -595,6 +587,78 @@ func readToolLiveness(path string, now time.Time) (int64, bool) {
 		return 0, false
 	}
 	return chars, true
+}
+
+func readToolLiveness(path, instance string, now time.Time) (int64, bool) {
+	// `@liveness[_last]` is Sassaby's native boundary read: one row followed by
+	// the collection's version trailer. Decode the first JSON value and stop; the
+	// trailer is the file's version, not a row, and is deliberately left unread.
+	if chars, ok := readLivenessView(path+"[_last]", instance, now); ok {
+		return chars, true
+	}
+	// The leaf is shared by the worker and its observers. `[_last]` names the
+	// newest row of the COLLECTION, not of this instance, so when it belongs to
+	// another instance read a bounded tail of the same collection and take the
+	// newest row that names this one. This is not a plain-file fallback: it is
+	// the same Sassaby collection, filtered by the identity the selector cannot
+	// express.
+	return scanLiveness(path, instance, now)
+}
+
+func readLivenessView(path, instance string, now time.Time) (int64, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
+	decoder.UseNumber()
+	var row toolLiveness
+	if err := decoder.Decode(&row); err != nil {
+		return 0, false
+	}
+	return row.chars(instance, now)
+}
+
+func scanLiveness(path, instance string, now time.Time) (int64, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return 0, false
+	}
+	const window = 64 << 10
+	start := info.Size() - window
+	if start < 0 {
+		start = 0
+	}
+	if _, err = file.Seek(start, io.SeekStart); err != nil {
+		return 0, false
+	}
+	body, err := io.ReadAll(io.LimitReader(file, window))
+	if err != nil {
+		return 0, false
+	}
+	lines := strings.Split(string(body), "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := strings.TrimSpace(lines[index])
+		if line == "" {
+			continue
+		}
+		var row toolLiveness
+		decoder := json.NewDecoder(strings.NewReader(line))
+		decoder.UseNumber()
+		if decoder.Decode(&row) != nil || row.Instance != instance {
+			continue
+		}
+		// The newest row naming this instance decides; an older row must not
+		// revive a sample the instance has already stopped publishing.
+		return row.chars(instance, now)
+	}
+	return 0, false
 }
 
 // sseData returns the data payload of one captured SSE frame. The frame is stored
