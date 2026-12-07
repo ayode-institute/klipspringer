@@ -88,6 +88,20 @@ func agentLogArguments(leaf, instance, step, tokenEnv string) []string {
 	}
 }
 
+// agentLogEnabledFor applies the launch-time identity rule: a leaf requests the
+// agent log, and a leaf without a step is an incomplete identity. Blesbok
+// refuses that launch at initialization; refusing it here names the missing
+// argument before any run state or process exists.
+func agentLogEnabledFor(leaf, step string) (bool, error) {
+	if leaf == "" {
+		return false, nil
+	}
+	if strings.TrimSpace(step) == "" {
+		return false, errors.New("--step is required when --registry-leaf is set")
+	}
+	return true, nil
+}
+
 // declareAgent opens the gateway gate. It names the process exactly as the
 // guardian reported it: pid, /proc start ticks and boot id. The control token is
 // the launcher's, not the gateway token OpenCode holds.
@@ -162,15 +176,15 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			return e
 		}
 	}
-	// The agent log is enabled only when the launcher supplies the whole
-	// identity it is addressed by. Blesbok's agent-log contract requires a step,
-	// so a leaf without one stays the off state rather than launching a gateway
-	// that cannot publish a valid ready row.
+	// The agent log is addressed by the leaf and identified by the step. Blesbok
+	// refuses an agent-log launch without a step before the router exists, so a
+	// leaf without one is a launch error here rather than a silent downgrade to
+	// a gateway that publishes no agent log.
 	leaf := strings.TrimSpace(a.String("registry_leaf"))
 	step := a.String("step")
-	agentLogEnabled := leaf != "" && step != ""
-	if leaf != "" && step == "" {
-		_, _ = os.Stderr.WriteString("klipspringer: agent log disabled: --step is required with --registry-leaf\n")
+	agentLogEnabled, agentLogErr := agentLogEnabledFor(leaf, step)
+	if agentLogErr != nil {
+		return agentLogErr
 	}
 	workspace, e := absolute(a.String("cwd"))
 	if e != nil {

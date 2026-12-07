@@ -192,7 +192,7 @@ Additional options:
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent `@tools` and `@supervision` rows; absent, neither is written |
-| `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` to enable the agent log |
+| `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
 
@@ -414,8 +414,8 @@ row. When `--step` is supplied, Klipspringer enables Blesbok's agent log on that
 leaf and starts the gateway **closed**: no request is served until the guardian
 reports the OpenCode process identity and Klipspringer declares it (pid, start
 ticks, boot id) with a control credential OpenCode does not hold. A leaf without
-a step stays the off state, because Blesbok's agent-log contract requires the
-step.
+a step refuses the launch, because the step is part of the identity Blesbok
+requires at initialization.
 
 ## Raw and Sassaby layout
 
