@@ -377,7 +377,7 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	// four collections exist and name this step and the failed end state of the
 	// supervised process.
 	for collection, markers := range map[string][]string{
-		"@session":     {`"kind":"ready"`, `"kind":"bound"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"provider":"fixture"`},
+		"@session":     {`"kind":"ready"`, `"kind":"bound"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"provider":"fixture"`, `"collections":["provider","liveness","session","summary"]`, `"liveLink":true`},
 		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"message":{`, `"partsByType":`, `"provider":"fixture"`},
 		"@summary":     {`"turns":`, `"modelCalls":`},
 		"@provider":    {`"attempt":`, `"provider":"fixture"`},
@@ -393,6 +393,14 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 				t.Fatalf("%s is missing %s:\n%s", collection, marker, body)
 			}
 		}
+	}
+	// liveLink belongs to the session row; the liveness schema does not carry it.
+	livenessBody, e := os.ReadFile(filepath.Join(leaf, "@liveness"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if strings.Contains(string(livenessBody), `"liveLink"`) {
+		t.Fatal("@liveness still carries liveLink, which is a session fact")
 	}
 	verifyStatelessGateway(t, ready["blesbokRunDir"].(string))
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
