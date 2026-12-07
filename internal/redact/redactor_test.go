@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/ayode-institute/klipspringer/rawjson"
 )
 
 func TestStructuredSecretsPreserveUsageAndExactNumbers(t *testing.T) {
@@ -197,6 +199,36 @@ func TestMalformedSSEWithholdsContent(t *testing.T) {
 		if strings.Contains(err.Error(), "fixture-secret") {
 			t.Fatal("error leaks rejected content")
 		}
+	}
+}
+
+// A typed Go slice or map is valid JSON even though it is not the decoded model
+// the journal stores. The redactor normalizes it instead of refusing the event:
+// a []string on session.interrupted once ended a real run during its drain.
+func TestTypedSlicesAndMapsAreNormalizedNotRefused(t *testing.T) {
+	clean, err := NewRedactor([]string{"fixture-secret"}).Clean(map[string]any{
+		"discarded": []string{"msg_1", "fixture-secret"},
+		"plain":     map[string]string{"token": "fixture-secret", "ordinary": "kept"},
+		"count":     3,
+	})
+	if err != nil {
+		t.Fatalf("a typed value was refused: %v", err)
+	}
+	body, err := rawjson.Encode(clean)
+	if err != nil {
+		t.Fatalf("the cleaned value is not the journal's model: %v", err)
+	}
+	if bytes.Contains(body, []byte("fixture-secret")) {
+		t.Fatalf("a nested secret survived: %s", body)
+	}
+	for _, want := range []string{`"ordinary":"kept"`, `"msg_1"`, `"count":3`} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Fatalf("normalization lost %s: %s", want, body)
+		}
+	}
+	// A value that is not JSON at all is still refused rather than guessed at.
+	if _, err := NewRedactor(nil).Clean(map[string]any{"channel": make(chan int)}); err == nil {
+		t.Fatal("a value that is not JSON was accepted")
 	}
 }
 

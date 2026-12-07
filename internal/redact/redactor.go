@@ -133,6 +133,8 @@ func (r *Redactor) clean(value any, depth int) (any, error) {
 		return nil, ErrInvalid
 	}
 	switch v := value.(type) {
+	case nil, bool, json.Number:
+		return v, nil
 	case map[string]any:
 		out := map[string]any{}
 		for k, x := range v {
@@ -205,10 +207,20 @@ func (r *Redactor) clean(value any, depth int) (any, error) {
 		}
 		return string(r.Bytes([]byte(v))), nil
 	default:
-		if _, e := rawjson.Encode(v); e != nil {
+		// A caller may hand the redactor a Go value that is valid JSON but not the
+		// decoded model: []string from an API listing, a typed map, an integer.
+		// Refusing it would end the capture for a value that is safe to write, so
+		// normalize it through JSON and clean the model that results. Values that
+		// cannot be JSON at all are still refused.
+		encoded, e := json.Marshal(v)
+		if e != nil {
 			return nil, ErrInvalid
 		}
-		return v, nil
+		parsed, e := rawjson.Decode(encoded)
+		if e != nil {
+			return nil, ErrInvalid
+		}
+		return r.clean(parsed, depth+1)
 	}
 }
 func isSSE(s string) bool {
