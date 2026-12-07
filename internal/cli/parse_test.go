@@ -44,6 +44,9 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			// asserted in config_test.go, and removing it here keeps the fixture
 			// a record of the parser it captured rather than of every later field.
 			delete(result, "registry_leaf")
+			// The step an instance declares was added with the per-agent logs, for
+			// the same reason: the baseline records the parser it captured.
+			delete(result, "step")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {

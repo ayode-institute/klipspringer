@@ -690,6 +690,24 @@ func (s *Store) Read(sequence int64) (any, error) {
 	return rawjson.Decode(b)
 }
 
+// PayloadDigest names the bytes the journal retained for one sequence: the
+// redacted, canonical payload exactly as it was written. A projecting row cites
+// this digest beside the sequence, so a reader can prove the leaf row and the
+// journal row describe the same payload without copying either body into the
+// leaf. It is not the event fingerprint: that one also covers the kind.
+func (s *Store) PayloadDigest(sequence int64) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || sequence < 1 || sequence > int64(len(s.events)) {
+		return "", ErrRaw
+	}
+	b, e := s.eventData(s.events[sequence-1].event)
+	if e != nil {
+		return "", e
+	}
+	return sum(b), nil
+}
+
 // PayloadBytes writes an opaque attachment once, after byte-level redaction.
 func (s *Store) PayloadBytes(data []byte) (Payload, error) {
 	s.mu.Lock()

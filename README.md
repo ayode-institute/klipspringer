@@ -191,6 +191,8 @@ Additional options:
 | `--permissions PATH` | External JSON array of OpenCode permission rules for the selected agent |
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
+| `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent `@tools` and `@supervision` rows; absent, neither is written |
+| `--step NAME` | Route step recorded on those rows; supplied by the launcher |
 | `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
 
@@ -386,6 +388,30 @@ may therefore remain unreconstructible. Symlink escapes are rejected and opened
 file descriptors are checked against approved roots. These roots authorize reads;
 keep them narrow. File references can point to files changed concurrently, so
 hashes describe the captured bytes, not a filesystem snapshot transaction.
+
+When the launcher supplies `--registry-leaf`, two per-agent collections are
+appended through Sassaby's `[_count]` selector into that issue leaf, one file
+per collection:
+
+- `<leaf>/@tools` — one row per tool-call phase (`start | input | end`). A row
+  projected from the journal cites `srcSeq` and the digest of the journaled
+  payload; an in-flight `input` row cites neither, because it projects no
+  journal row. In-flight rows are sampled every 10 s by the supervisor and take
+  the growth of the open call from Blesbok's `@liveness` record in the same
+  leaf — the event stream publishes nothing while an input is being generated.
+  Input and output bodies are never copied: sizes, digests, status and the
+  tool's own one-line description are all a row may carry.
+- `<leaf>/@supervision` — the supervisor's own process-table view of the agent
+  process, every 10 s, plus a closing row written after the instance tree has
+  been stopped so the last row states the end rather than racing it.
+
+The leaf is an argument, never derived here: a run that is not told where to
+write produces neither collection. The leaf is a Sassaby leaf, and both the
+append and the read are Sassaby operations: a reader opens
+`@<collection>[_last]` and decodes the first JSON value. Sassaby appends the
+collection's `_metadata` version record to that view; it is a trailer, not a
+row. `@tools` consumes `@liveness`, so Blesbok's agent-log mode must be enabled
+on the same leaf for the in-flight rows to have a source.
 
 ## Raw and Sassaby layout
 

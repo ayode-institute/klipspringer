@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/ayode-institute/klipspringer/internal/redact"
+	"github.com/ayode-institute/klipspringer/rawjson"
 )
 
 type fakePublisher struct {
@@ -375,5 +376,37 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(old, after) || publisher.calls != 0 {
 		t.Fatal("refusal changed evidence", err)
+	}
+}
+
+// A projecting row cites (srcSeq, srcDigest); the digest must name the bytes the
+// journal actually retained, not a re-render of the caller's unredacted value.
+// This is the contract the per-agent writers rely on to prove a leaf row and a
+// journal row describe the same payload.
+func TestPayloadDigestNamesTheJournaledBytes(t *testing.T) {
+	publisher := &fakePublisher{}
+	store, _ := fixture(t, publisher)
+	payload := map[string]any{"tool": "grep", "input": map[string]any{"pattern": "needle", "limit": json.Number("20")}}
+	sequence, err := store.Emit("tool.execute.before", payload, "tool-before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.PayloadDigest(sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := store.Read(sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := rawjson.Encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != sum(canonical) || len(got) != 64 {
+		t.Fatalf("digest = %q, want sha256 of the journaled payload %q", got, sum(canonical))
+	}
+	if _, err = store.PayloadDigest(sequence + 1); !errors.Is(err, ErrRaw) {
+		t.Fatalf("a missing sequence returned %v, want ErrRaw", err)
 	}
 }

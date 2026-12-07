@@ -9,12 +9,15 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -43,36 +46,100 @@ type supervisionRecord struct {
 	OpenFiles        int    `json:"openFiles"`
 }
 
+// startSupervise starts the independent observer on the supervisor's own timer
+// and returns a stop function that writes the closing row and waits for it.
+//
+// The caller invokes stop AFTER the instance tree has been stopped. That order is
+// the point: a closing row written before the kill says alive:true, and a reader
+// would then have to infer the end from silence — exactly the inference this
+// record exists to remove.
+func startSupervise(parent context.Context, leaf, traceDir, role, step, instance string, pid func() int, appendRow func(string, any) error) func() {
+	if strings.TrimSpace(leaf) == "" {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		supervise(ctx, leaf, traceDir, role, step, instance, pid, appendRow)
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+// appendAgentRow appends one row to one agent collection through Sassaby's
+// `[_count]` selector. That selector is the append operation: a mount treats the
+// write as one record append and owns the durability and version. A collection is
+// ONE file per issue leaf — no segment per run and no read-modify-write. The mode
+// is owner-only because the row names the instance, its process and its progress.
+func appendAgentRow(path string, row any) error {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path+"[_count]", os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(append(encoded, '\n'))
+	return errors.Join(writeErr, file.Close())
+}
+
 // supervise appends one row to <leaf>/@supervision every interval until ctx ends.
+//
+// The pid is resolved on every write, not captured once: the guardian reports the
+// child's identity asynchronously, so the observer starts with the process and
+// has nothing to say until the identity exists. A row naming pid 0 would say
+// "dead" about a process that was never looked up.
 //
 // A run with no leaf writes nothing: the record is addressed, and an instance that
 // does not know its address must not invent one. The last row is written on the way
 // out, so a reader always learns that the instance stopped rather than inferring it
 // from silence.
-func supervise(ctx context.Context, leaf, traceDir, role, step, instance string, pid int) {
+func supervise(ctx context.Context, leaf, traceDir, role, step, instance string, pid func() int, appendRow func(string, any) error) {
+	// A run with no leaf writes nothing. The guard lives here as well as at the
+	// caller: filepath.Join("", "@supervision") is a relative path, and a test or
+	// a misconfigured launch must not append into whatever directory it happens
+	// to be running in.
+	if strings.TrimSpace(leaf) == "" {
+		return
+	}
 	path := filepath.Join(leaf, "@supervision")
 	write := func() {
+		target := pid()
+		if target <= 0 {
+			return
+		}
 		record := supervisionRecord{
 			V:        1,
 			TS:       time.Now().UTC().Format(time.RFC3339Nano),
 			Agent:    role,
 			Step:     step,
 			Instance: instance,
-			PID:      pid,
+			PID:      target,
 		}
-		record.RSSBytes, record.CPUTicks, record.Alive = processStats(pid)
+		record.RSSBytes, record.CPUTicks, record.Alive = processStats(target)
 		record.LastJournalSeq, record.LastJournalAgeMs = journalProgress(traceDir)
-		record.OpenFiles = openFileCount(pid)
-		encoded, err := json.Marshal(record)
-		if err != nil {
+		record.OpenFiles = openFileCount(target)
+		_ = appendRow(path, record)
+	}
+	// The guardian reports the child's identity asynchronously. Wait for it in
+	// short steps so the record starts with the instance rather than ten seconds
+	// after it: the first row is the one that proves the observer was watching.
+	for pid() <= 0 {
+		select {
+		case <-ctx.Done():
 			return
+		case <-time.After(100 * time.Millisecond):
 		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return
-		}
-		defer file.Close()
-		_, _ = file.Write(append(encoded, '\n'))
 	}
 	write()
 	ticker := time.NewTicker(supervisionEvery)

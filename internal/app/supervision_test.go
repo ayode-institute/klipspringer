@@ -9,7 +9,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,7 +59,7 @@ func TestSuperviseWritesWhatTheProcessTableSays(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		supervise(ctx, leaf, traceDir, "agent-plan-reviewer", "plan-reviewed-4", "instance-fixture", os.Getpid())
+		supervise(ctx, leaf, traceDir, "agent-plan-reviewer", "plan-reviewed-4", "instance-fixture", func() int { return os.Getpid() }, appendPlainRow)
 		close(done)
 	}()
 	time.Sleep(60 * time.Millisecond)
@@ -97,7 +99,7 @@ func TestSuperviseWritesNothingWithoutALeaf(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		supervise(ctx, "", t.TempDir(), "agent-plan-reviewer", "s", "instance", os.Getpid())
+		supervise(ctx, "", t.TempDir(), "agent-plan-reviewer", "s", "instance", func() int { return os.Getpid() }, appendPlainRow)
 		close(done)
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -105,6 +107,16 @@ func TestSuperviseWritesNothingWithoutALeaf(t *testing.T) {
 	<-done
 	if _, err := os.Stat(filepath.Join(leaf, "@supervision")); !os.IsNotExist(err) {
 		t.Fatal("a run without a leaf wrote a record")
+	}
+	// The relative path filepath.Join("", "@supervision") must not land in the
+	// process working directory either: this test's own package directory held a
+	// committed copy of exactly that accident.
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(working, "@supervision")); !os.IsNotExist(err) {
+		t.Fatal("a run without a leaf wrote into the process working directory")
 	}
 }
 
@@ -115,4 +127,79 @@ func TestSuperviseReportsAGoneProcess(t *testing.T) {
 	if alive || rss != 0 || ticks != 0 {
 		t.Fatalf("a missing process read as alive=%v rss=%d ticks=%d", alive, rss, ticks)
 	}
+}
+
+// Killing the watched instance must leave a row that says so. The closing row is
+// written by the stop function, which the launcher calls after the tree is
+// stopped; this test drives the same order directly.
+func TestSuperviseLeavesAliveFalseAfterTheInstanceIsKilled(t *testing.T) {
+	previous := supervisionEvery
+	supervisionEvery = 5 * time.Millisecond
+	t.Cleanup(func() { supervisionEvery = previous })
+
+	command := exec.Command("/bin/sleep", "30")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	}()
+
+	leaf := t.TempDir()
+	stop := startSupervise(context.Background(), leaf, t.TempDir(), "agent-plan-reviewer", "plan-reviewed-4", "instance-fixture", func() int { return command.Process.Pid }, appendPlainRow)
+	waitUntil(t, func() bool {
+		body, err := os.ReadFile(filepath.Join(leaf, "@supervision"))
+		return err == nil && len(body) > 0
+	})
+	first := readSupervision(t, leaf)[0]
+	if !first.Alive || first.PID != command.Process.Pid {
+		t.Fatalf("the observer did not see the live instance: %+v", first)
+	}
+
+	if err := command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = command.Wait()
+	stop()
+
+	rows := readSupervision(t, leaf)
+	last := rows[len(rows)-1]
+	if last.Alive {
+		t.Fatalf("the closing row still reports a killed instance alive: %+v", last)
+	}
+	if last.PID != first.PID {
+		t.Fatalf("the closing row names another process: %+v", last)
+	}
+}
+
+func waitUntil(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("condition was not met before the deadline")
+}
+
+// appendPlainRow is the unit-test collector. The unit tests run against a
+// temporary directory, not a Sassaby mount; production appends through the
+// `[_count]` selector and the mount test proves that path separately.
+func appendPlainRow(path string, row any) error {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(append(encoded, '\n'))
+	return errors.Join(writeErr, file.Close())
 }

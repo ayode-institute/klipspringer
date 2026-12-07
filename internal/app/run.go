@@ -419,6 +419,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	var grants *artifact.Grants
 	gatewayDir := ""
 	var removeLive func() error
+	// stopSupervision is assigned when the instance process exists, and is
+	// invoked at the END of the teardown below. The order is deliberate: the
+	// closing @supervision row must observe the instance already gone.
+	var stopSupervision func()
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	// Cleanup order: stop owned native then gateway, finalize gateway projection,
@@ -466,6 +470,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			result = errors.Join(result, removeLive())
 		}
 		result = errors.Join(result, run.Store.Health())
+		// The tree is stopped by now. Only now can the closing row say so.
+		if stopSupervision != nil {
+			stopSupervision()
+		}
 	}()
 	// The collector must be SERVING before the gateway starts. `Reserve` binds the
 	// socket and the gateway is handed its endpoint in argv, but a bound socket
@@ -486,7 +494,23 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	c, e = collector.New(lifetime, engine, collectorToken, run.ID)
+	// The per-agent tool log projects the same events the collector acknowledges.
+	// It is created before the collector so no event can arrive before the
+	// observer exists; a run with no leaf writes nothing, because the record is
+	// addressed and this writer must not invent an address.
+	var sink collector.Sink = engine
+	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
+		tools := newToolsLog(leaf, run.Store, toolsIdentity{
+			Agent:    role,
+			Step:     a.String("step"),
+			Instance: filepath.Base(run.Path),
+			Run:      run.Relative,
+			Host:     run.Host,
+		}, toolsEvery)
+		go tools.Run(lifetime)
+		sink = tools.Wrap(engine)
+	}
+	c, e = collector.New(lifetime, sink, collectorToken, run.ID)
 	if e != nil {
 		return e
 	}
@@ -533,15 +557,6 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
 		return e
-	}
-	// The supervisor states what it sees, on its own timer, answered from the process
-	// table rather than from anything the agent sends: an instance that is wedged
-	// cannot be the only witness to its own liveness. A run with no leaf writes
-	// nothing, because the record is addressed and an instance must not invent one.
-	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
-		supervisionCtx, stopSupervision := context.WithCancel(ctx)
-		defer stopSupervision()
-		go supervise(supervisionCtx, leaf, gatewayDir, role, "", filepath.Base(gatewayDir), int(gatewayPID))
 	}
 	snapshot, e := instructions.Read(filepath.Join(gatewayDir, "instructions/manifest.json"), role)
 	if e != nil {
@@ -615,6 +630,13 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	processes = append(processes, native)
+	// The observer watches the AGENT process, not the gateway: an agent that is
+	// wedged must be detectable even while every other process in the tree is
+	// healthy. The guardian reports the child's identity asynchronously, so the
+	// pid is resolved on each sample rather than captured here as zero.
+	if leaf := strings.TrimSpace(a.String("registry_leaf")); leaf != "" {
+		stopSupervision = startSupervise(lifetime, leaf, gatewayDir, role, a.String("step"), filepath.Base(run.Path), func() int { return native.Child().PID }, appendAgentRow)
+	}
 	address, e := waitFor(ctx, processes, func(context.Context) (any, bool, error) {
 		m := runtimeURL.Find(native.Prefix("stdout"))
 		return string(m), len(m) > 0, nil
