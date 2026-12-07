@@ -398,8 +398,15 @@ func (t *toolsLog) Sample() {
 	if !open.baselineKnown {
 		// The counter was not readable when the call started. Taking the first
 		// readable sample as the baseline is the honest option: the alternative
-		// would attribute every earlier character of the run to this tool.
-		open.baseline, open.baselineKnown, open.lastChars = chars, true, 0
+		// would attribute every earlier character of the run to this tool. A
+		// resumed call keeps the chars it already published, so the baseline is
+		// shifted by them: the next growth continues from that value rather than
+		// restarting at zero.
+		open.baseline = chars - open.lastChars
+		if open.baseline < 0 {
+			open.baseline, open.lastChars = chars, 0
+		}
+		open.baselineKnown = true
 		return
 	}
 	difference := chars - open.baseline
@@ -416,6 +423,72 @@ func (t *toolsLog) Sample() {
 	row.Source = "@liveness"
 	open.lastChars = difference
 	t.appendLocked(row)
+}
+
+// toolsResumeRow is the slice of an existing @tools row a restart needs to
+// reconstruct an open call.
+type toolsResumeRow struct {
+	Instance        string `json:"instance"`
+	CallID          string `json:"callId"`
+	Tool            string `json:"tool"`
+	Phase           string `json:"phase"`
+	TS              string `json:"ts"`
+	InputBytes      *int64 `json:"inputBytes"`
+	InputSHA256     string `json:"inputSha256"`
+	Summary         string `json:"summary"`
+	InputCharsSoFar *int64 `json:"inputCharsSoFar"`
+}
+
+// Resume reconstructs open calls from the leaf's existing @tools rows. Capture
+// and collect can restart while an input is open; a fresh map would write a
+// second start row or lose the growth already published. Ended calls are not
+// restored: a retry of one is far older than the restart window, and keeping
+// every historical call would make the map grow with the issue.
+func (t *toolsLog) Resume() {
+	if t == nil {
+		return
+	}
+	data, err := readCollectionTail(filepath.Join(t.leaf, "@tools"))
+	if err != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var row toolsResumeRow
+		decoder := json.NewDecoder(strings.NewReader(strings.TrimSpace(line)))
+		decoder.UseNumber()
+		if decoder.Decode(&row) != nil || row.Instance != t.identity.Instance || row.CallID == "" {
+			continue
+		}
+		switch row.Phase {
+		case "start":
+			started, err := time.Parse(time.RFC3339Nano, row.TS)
+			if err != nil {
+				started = t.now()
+			}
+			t.calls[row.CallID] = &toolCall{
+				id: row.CallID, tool: row.Tool, startedAt: started, startWritten: true,
+				inputBytes: row.InputBytes, inputSHA256: row.InputSHA256, summary: row.Summary,
+			}
+		case "input":
+			if call := t.calls[row.CallID]; call != nil && row.InputCharsSoFar != nil {
+				call.lastChars = *row.InputCharsSoFar
+				call.inputEnded = false
+			}
+		case "end":
+			delete(t.calls, row.CallID)
+		}
+	}
+	for _, call := range t.calls {
+		if chars, ok := t.livenessLocked(); ok {
+			call.baseline = chars - call.lastChars
+			if call.baseline < 0 {
+				call.baseline, call.lastChars = chars, 0
+			}
+			call.baselineKnown = true
+		}
+	}
 }
 
 // Run samples on the supervisor's own timer, independent of the agent's turn

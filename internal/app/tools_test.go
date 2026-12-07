@@ -687,3 +687,57 @@ func TestToolsLogAppendsIntoARealSassabyLeaf(t *testing.T) {
 		t.Fatalf("the mounted append lost %d rows", failures)
 	}
 }
+
+func writeToolRow(t *testing.T, leaf string, row map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(leaf, "@tools"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(append(encoded, '\n')); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A capture or collect restart must continue an open call, not write a second
+// start or forget the characters already published.
+func TestToolsLogResumesAnOpenCall(t *testing.T) {
+	leaf, records, clock, log := toolsFixture(t)
+	instance := "034659s212925Z-513796"
+	stamped := clock.Now().UTC().Format(time.RFC3339Nano)
+	writeToolRow(t, leaf, map[string]any{
+		"v": 1, "instance": instance, "callId": "call_resume", "tool": "patch",
+		"phase": "start", "ts": stamped,
+	})
+	writeToolRow(t, leaf, map[string]any{
+		"v": 1, "instance": instance, "callId": "call_resume", "tool": "patch",
+		"phase": "input", "ts": stamped, "inputCharsSoFar": 100, "elapsedMs": 10000, "source": "@liveness",
+	})
+	writeLivenessFor(t, leaf, instance, clock.Now(), 150)
+	log.Resume()
+
+	clock.Advance(10 * time.Second)
+	writeLivenessFor(t, leaf, instance, clock.Now(), 180)
+	log.Sample()
+
+	rows := readTools(t, leaf)
+	if starts := rowsWithPhase(rows, "start"); len(starts) != 1 {
+		t.Fatalf("a resumed call wrote a second start: %v", starts)
+	}
+	inputs := rowsWithPhase(rows, "input")
+	if len(inputs) != 2 {
+		t.Fatalf("input rows = %d, want the historical row and the resumed one: %v", len(inputs), inputs)
+	}
+	if got := rowNumber(t, inputs[1], "inputCharsSoFar"); got != 130 {
+		t.Fatalf("resumed inputCharsSoFar = %d, want 130 (history 100 + growth 30)", got)
+	}
+	_ = records
+}

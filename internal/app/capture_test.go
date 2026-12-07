@@ -164,6 +164,14 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 	nativeReady := filepath.Join(root, "native-ready.json")
 	b, _ = json.Marshal(map[string]any{"url": native.URL, "pid": os.Getpid()})
 	_ = os.WriteFile(nativeReady, b, 0600)
+	leaf := filepath.Join(mount, "reviewer", "00", "00", "00", "01", "reviewer-00000001")
+	if e := os.MkdirAll(leaf, 0700); e != nil {
+		t.Fatal(e)
+	}
+	sessionRow, _ := json.Marshal(map[string]any{"v": 1, "at": time.Now().UTC().Format(time.RFC3339Nano), "kind": "ready", "agent": "reviewer", "step": "fixture-step", "instance": "capture-instance", "issue": 1})
+	if e := os.WriteFile(filepath.Join(leaf, "@session"), append(sessionRow, '\n'), 0600); e != nil {
+		t.Fatal(e)
+	}
 	captureReady := filepath.Join(root, "capture-ready.json")
 	runtimeRoot := filepath.Join(root, "runtime")
 	_ = os.Mkdir(runtimeRoot, 0700)
@@ -175,7 +183,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		t.Fatal(e)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "capture", "--state-root", state, "--sassaby-root", mount, "--role", "reviewer", "--gateway-ready-file", gateway, "--ready-file", captureReady, "--opencode-ready-file", nativeReady, "--parent-pid", strconv.Itoa(os.Getpid()), "--instruction-snapshot", instance["instructionManifest"].(string), "--capture-root", target, "--runtime-directory", runtimeRoot)
+	cmd := exec.Command(binary, "capture", "--state-root", state, "--sassaby-root", mount, "--role", "reviewer", "--gateway-ready-file", gateway, "--ready-file", captureReady, "--opencode-ready-file", nativeReady, "--parent-pid", strconv.Itoa(os.Getpid()), "--instruction-snapshot", instance["instructionManifest"].(string), "--capture-root", target, "--runtime-directory", runtimeRoot, "--registry-leaf", leaf, "--step", "fixture-step")
 	if bound {
 		cmd.Args = append(cmd.Args, "--review-id", "review-fixture", "--review-segment-id", "segment-fixture")
 		env = append(env, "MODELROUTER_AUTH_TOKEN=fixture-gateway")
@@ -230,6 +238,10 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		t.Fatal("native capture did not attach")
 	}
 	stopChild(t, cmd)
+	supervision, e := os.ReadFile(filepath.Join(leaf, "@supervision"))
+	if e != nil || !strings.Contains(string(supervision), `"instance":"capture-instance"`) || !strings.Contains(string(supervision), `"step":"fixture-step"`) {
+		t.Fatalf("the capture did not publish @supervision: %v %s", e, supervision)
+	}
 	// The HTTP runtime belongs to this test, not the capture child; it remains alive.
 	if _, e := url.Parse(native.URL); e != nil {
 		t.Fatal(e)
@@ -267,7 +279,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		t.Fatal(e)
 	}
 	defer log2.Close()
-	restart := exec.Command(binary, "collect", "--run-dir", runDir, "--sassaby-root", mount, "--opencode-url", native.URL, "--port", port, "--capture-root", target)
+	restart := exec.Command(binary, "collect", "--run-dir", runDir, "--sassaby-root", mount, "--opencode-url", native.URL, "--port", port, "--capture-root", target, "--registry-leaf", leaf, "--step", "fixture-step")
 	restart.Env = env
 	restart.Stdout = log2
 	restart.Stderr = log2

@@ -706,7 +706,7 @@ installers distribute their own licenses. Preserve those notices when packaging.
 `klipspringer capture` starts acknowledged collection before a trusted
 launcher starts OpenCode. Supply `--state-root`, `--sassaby-root`, `--role`,
 `--gateway-ready-file`, `--instruction-snapshot`, `--ready-file`,
-`--opencode-ready-file`, `--parent-pid`
+`--opencode-ready-file`, `--parent-pid`, `--registry-leaf` and `--step`
 and approved `--capture-root` paths. A trusted coordinator also supplies
 `--runtime-directory` naming its private runtime root. `--capture-inputs` accepts a trusted JSON
 list of exact canonical input files, allowing external patches and validation
@@ -716,6 +716,13 @@ symlinks in an exact grant and verifies the opened regular file still has the
 authorized pathname. Later versions of that file remain capturable; a replacement
 symlink cannot authorize another path. The collector token and native password
 arrive through `KLIP_COLLECTOR_TOKEN` and `KLIP_OPENCODE_PASSWORD`.
+
+The leaf and step are the address of the external agent's `@tools` and
+`@supervision` rows; the leaf's `@session` ready row supplies the agent, instance
+and issue. Capture and collect refuse a launch without them. The external gateway
+owns `@liveness`/`@session`; the capture process adds the tool lifecycle and the
+process-table observation, and a `collect` restart resumes the open tool call
+rather than writing a second start.
 
 The collector verifies and copies the instance-owned instruction snapshot, publishes its
 loopback endpoint, ordered instruction text and embedded `pluginURL` in the private

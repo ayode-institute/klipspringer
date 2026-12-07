@@ -118,6 +118,8 @@ var specs = map[string][]Spec{
 		{Name: "capture-inputs", Key: "capture_inputs", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "instruction-snapshot", Key: "instruction_snapshot", Kind: "string", Required: true, Default: nil, Choices: nil},
 		{Name: "runtime-directory", Key: "runtime_directory", Kind: "string", Default: nil},
+		{Name: "registry-leaf", Key: "registry_leaf", Kind: "string", Required: false, Default: nil, Choices: nil},
+		{Name: "step", Key: "step", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
 	"replay": {
 		{Name: "run-dir", Key: "run_dir", Kind: "string", Required: true, Default: nil, Choices: nil},
@@ -130,6 +132,8 @@ var specs = map[string][]Spec{
 		{Name: "port", Key: "port", Kind: "int", Required: true, Default: nil, Choices: nil},
 		{Name: "capture-root", Key: "capture_root", Kind: "append", Required: false, Default: []string{}, Choices: nil},
 		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
+		{Name: "registry-leaf", Key: "registry_leaf", Kind: "string", Required: false, Default: nil, Choices: nil},
+		{Name: "step", Key: "step", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
 }
 

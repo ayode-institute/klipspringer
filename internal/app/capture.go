@@ -19,6 +19,7 @@ import (
 	"github.com/ayode-institute/klipspringer/internal/readtool"
 	"github.com/ayode-institute/klipspringer/internal/reviewproxy"
 	"github.com/ayode-institute/klipspringer/internal/runstore"
+	"github.com/ayode-institute/klipspringer/journal"
 	"github.com/ayode-institute/klipspringer/owned"
 	"github.com/ayode-institute/klipspringer/rawjson"
 	"os"
@@ -132,6 +133,13 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
+	// Capture has no issue of its own. The external coordinator supplies the
+	// leaf and the step, and the leaf's own @session ready row supplies the
+	// instance identity every @tools/@supervision row will name.
+	leaf, external, e := externalAgent(a, mount)
+	if e != nil {
+		return e
+	}
 	run, e := runstore.Create(state, mount, a.String("role"), Redactor(""))
 	if e != nil {
 		return e
@@ -145,10 +153,14 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 	if _, e = run.CopyInstructions(snapshot); e != nil {
 		return e
 	}
+	if _, e = run.Store.Emit("blesbok.run", map[string]any{"directory": gatewayDir}, "blesbok.run"); e != nil {
+		return e
+	}
 	root := a.String("runtime_directory")
 	temporary := root == ""
 	retainAssets := false
 	var nativeIdentity owned.Identity
+	var stopSupervision func()
 	publishedReady := false
 	connected := false
 	if temporary {
@@ -188,7 +200,13 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	c, e := collector.New(lifetime, engine, token, run.ID)
+	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+		Run: run.Relative, Host: run.Host,
+	}, toolsEvery)
+	tools.Resume()
+	go tools.Run(lifetime)
+	c, e := collector.New(lifetime, tools.Wrap(engine), token, run.ID)
 	if e != nil {
 		return e
 	}
@@ -351,6 +369,10 @@ loop:
 				if _, e = run.Store.Emit("runtime.attached", server, "runtime.attached"); e != nil {
 					return e
 				}
+				// The capture process is the independent observer for the
+				// externally owned agent: it reads the process table and the
+				// gateway journal, not a heartbeat the agent sends.
+				stopSupervision = startSupervise(lifetime, leaf, gatewayDir, external.Agent, external.Step, external.Instance, func() int { return nativeIdentity.PID }, appendAgentRow)
 			}
 		}
 	}
@@ -362,8 +384,38 @@ loop:
 	if _, e = run.Store.Emit("capture.stopped", map[string]any{"connected": connected}, "capture.stopped"); e != nil {
 		return e
 	}
+	if stopSupervision != nil {
+		stopSupervision()
+	}
 	return nil
 }
+
+// runGatewayDirectory finds the gateway trace directory recorded in this run's
+// own journal. A restart has no gateway ready file in hand; the run's
+// blesbok.run event is where the directory was recorded.
+func runGatewayDirectory(store *journal.Store) string {
+	rows, err := store.History()
+	if err != nil {
+		return ""
+	}
+	for index := len(rows) - 1; index >= 0; index-- {
+		if rows[index].Kind != "blesbok.run" {
+			continue
+		}
+		value, err := store.Read(rows[index].Sequence)
+		if err != nil {
+			return ""
+		}
+		record, ok := value.(map[string]any)
+		if !ok {
+			return ""
+		}
+		directory, _ := record["directory"].(string)
+		return directory
+	}
+	return ""
+}
+
 func Collect(ctx context.Context, a cli.Args) (result error) {
 	token, password := os.Getenv("KLIP_COLLECTOR_TOKEN"), os.Getenv("KLIP_OPENCODE_PASSWORD")
 	if token == "" || password == "" {
@@ -374,6 +426,10 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	mount, e := absolute(a.String("sassaby_root"))
+	if e != nil {
+		return e
+	}
+	leaf, external, e := externalAgent(a, mount)
 	if e != nil {
 		return e
 	}
@@ -396,7 +452,13 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	c, e := collector.New(lifetime, engine, token, run.ID)
+	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
+		Run: run.Relative, Host: run.Host,
+	}, toolsEvery)
+	tools.Resume()
+	go tools.Run(lifetime)
+	c, e := collector.New(lifetime, tools.Wrap(engine), token, run.ID)
 	if e != nil {
 		return e
 	}
@@ -417,6 +479,28 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if _, e = c.Emit("collector.restarted", map[string]any{"url": a.String("opencode_url")}, ""); e != nil {
 		return e
 	}
+	infoValue, infoErr := collector.JSONRequest(ctx, a.String("opencode_url"), "/api/info", password)
+	if infoErr != nil {
+		return infoErr
+	}
+	info, ok := infoValue.(map[string]any)
+	if !ok {
+		return ErrOperation
+	}
+	pidNumber, ok := info["pid"].(json.Number)
+	if !ok {
+		return ErrOperation
+	}
+	pid, err := strconv.Atoi(string(pidNumber))
+	if err != nil {
+		return ErrOperation
+	}
+	nativeIdentity, err := owned.ReadIdentity(pid)
+	if err != nil {
+		return err
+	}
+	stopSupervision := startSupervise(lifetime, leaf, runGatewayDirectory(run.Store), external.Agent, external.Step, external.Instance, func() int { return nativeIdentity.PID }, appendAgentRow)
+	defer stopSupervision()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
