@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ayode-institute/klipspringer/internal/cli"
 )
@@ -60,7 +62,21 @@ func instance(t *testing.T) int {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = command.Process.Kill(); _, _ = command.Process.Wait() })
-	return command.Process.Pid
+	// /proc/<pid>/environ is populated by exec, which can land after Start
+	// returns. Wait for the fixture password rather than racing the kernel.
+	pid := command.Process.Pid
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		body, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		if err == nil && strings.Contains(string(body), "KLIP_OPENCODE_PASSWORD=fixture-password") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d never published KLIP_OPENCODE_PASSWORD", pid)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return pid
 }
 
 func readyFileWithCollector(t *testing.T, url, collectorURL string, pid int) string {
