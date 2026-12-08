@@ -124,7 +124,10 @@ func Prepare(ctx context.Context, a cli.Args) error {
 	if e != nil {
 		return e
 	}
-	run, e := runstore.Create(state, mount, a.String("role"), Redactor(""))
+	if _, e = runstore.CanonicalDirectory(mount); e != nil {
+		return e
+	}
+	run, e := runstore.Create(state, a.String("role"), Redactor(""))
 	if e != nil {
 		return e
 	}
@@ -160,7 +163,10 @@ func Replay(ctx context.Context, a cli.Args) error {
 	if e != nil {
 		return e
 	}
-	run, e := runstore.OpenPath(path, mount, Redactor(a.String("redact_env")))
+	if _, e = runstore.CanonicalDirectory(mount); e != nil {
+		return e
+	}
+	run, e := runstore.OpenPath(path, Redactor(a.String("redact_env")))
 	if e != nil {
 		return e
 	}

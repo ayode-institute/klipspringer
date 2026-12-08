@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ayode-institute/klipspringer/internal/collector"
+	"github.com/ayode-institute/klipspringer/owned"
 	"github.com/ayode-institute/klipspringer/rawjson"
 )
 
@@ -51,9 +53,11 @@ type toolsIdentity struct {
 	Host     string
 }
 
-// toolsLog projects tool lifecycle events into <leaf>/@tools.
+// toolsLog projects tool lifecycle events into one append-only collection. In
+// legacy mode the collection is <leaf>/@tools; in storage-v2 mode it is the
+// local JSONL file named by the constructor.
 //
-// The file is ONE append-only collection for the issue, not a segment per run:
+// The file is ONE append-only collection for the run, not a segment per sample:
 // one row per call phase, carrying the sequence and digest of the journal row it
 // projects. The in-flight rows are the reason this exists — an input that is
 // still being generated is where an agent looks dead while it is working, and
@@ -62,15 +66,17 @@ type toolsIdentity struct {
 // (the one source that does advance during an input) and carry no srcSeq: they
 // are not the projection of a journal row.
 type toolsLog struct {
-	mu        sync.Mutex
-	leaf      string
-	journal   payloadJournal
-	identity  toolsIdentity
-	every     time.Duration
-	now       func() time.Time
-	appendRow func(string, any) error
-	calls     map[string]*toolCall
-	failures  int
+	mu           sync.Mutex
+	leaf         string
+	path         string
+	livenessFile string
+	journal      payloadJournal
+	identity     toolsIdentity
+	every        time.Duration
+	now          func() time.Time
+	appendRow    func(string, any) error
+	calls        map[string]*toolCall
+	failures     int
 }
 
 type toolCall struct {
@@ -126,8 +132,10 @@ type toolsRow struct {
 	ExitCode any `json:"exitCode,omitempty"`
 }
 
-// newToolsLog builds the writer. An empty leaf is the off state: an instance
-// that was not told where to write must not invent an address.
+// newToolsLog builds the legacy writer: rows are appended to <leaf>/@tools and
+// the in-flight growth is read from the same leaf's @liveness collection. An
+// empty leaf is the off state: an instance that was not told where to write must
+// not invent an address.
 func newToolsLog(leaf string, journal payloadJournal, identity toolsIdentity, every time.Duration) *toolsLog {
 	if strings.TrimSpace(leaf) == "" || journal == nil {
 		return nil
@@ -135,7 +143,44 @@ func newToolsLog(leaf string, journal payloadJournal, identity toolsIdentity, ev
 	if every <= 0 {
 		every = toolsEvery
 	}
-	return &toolsLog{leaf: leaf, journal: journal, identity: identity, every: every, now: time.Now, appendRow: appendAgentRow, calls: map[string]*toolCall{}}
+	return &toolsLog{leaf: leaf, path: filepath.Join(leaf, "@tools"), livenessFile: "", journal: journal, identity: identity, every: every, now: time.Now, appendRow: appendAgentRow, calls: map[string]*toolCall{}}
+}
+
+// newToolsLogFile builds the storage-v2 writer: rows are appended to one local
+// JSONL file and the in-flight growth is read from Blesbok's state/liveness.json.
+// A missing liveness file is not fatal; only the input-growth rows depend on it.
+func newToolsLogFile(path, livenessFile string, journal payloadJournal, identity toolsIdentity, every time.Duration) *toolsLog {
+	if strings.TrimSpace(path) == "" || journal == nil {
+		return nil
+	}
+	if every <= 0 {
+		every = toolsEvery
+	}
+	return &toolsLog{path: path, livenessFile: livenessFile, journal: journal, identity: identity, every: every, now: time.Now, appendRow: appendJSONL, calls: map[string]*toolCall{}}
+}
+
+// appendJSONL appends one row to a local telemetry file. The parent is opened as
+// a pinned private directory and the file is refused if it is a symlink, so a
+// replaced pathname cannot redirect telemetry outside the log directory.
+func appendJSONL(path string, row any) error {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	dir, err := owned.OpenDirectory(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	file, err := dir.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_APPEND|os.O_CREATE)
+	if err != nil {
+		return err
+	}
+	n, writeErr := file.Write(append(encoded, '\n'))
+	if writeErr == nil && n != len(encoded)+1 {
+		writeErr = io.ErrShortWrite
+	}
+	return errors.Join(writeErr, file.Close())
 }
 
 // Wrap observes every event the collector acknowledges. The observation happens
@@ -450,7 +495,7 @@ func (t *toolsLog) Resume() {
 	if t == nil {
 		return
 	}
-	data, err := readCollectionTail(filepath.Join(t.leaf, "@tools"))
+	data, err := readCollectionTail(t.path)
 	if err != nil {
 		return
 	}
@@ -593,7 +638,7 @@ func (t *toolsLog) digest(sequence int64) string {
 // fatal: the run's evidence is the journal, and the agent must not stop working
 // because a projection file failed.
 func (t *toolsLog) appendLocked(row toolsRow) {
-	if err := t.appendRow(filepath.Join(t.leaf, "@tools"), row); err != nil {
+	if err := t.appendRow(t.path, row); err != nil {
 		t.failures++
 	}
 }
@@ -615,9 +660,14 @@ func (t *toolsLog) Failures() int {
 	return t.failures
 }
 
-// livenessLocked reads the progress counter from the same leaf. The record is
-// Blesbok's: this writer consumes it and never recomputes its source.
+// livenessLocked reads the progress counter from the same run's liveness
+// record. The record is Blesbok's: this writer consumes it and never recomputes
+// its source. In storage-v2 mode it is the atomic state/liveness.json; in legacy
+// mode it is the leaf's @liveness collection.
 func (t *toolsLog) livenessLocked() (int64, bool) {
+	if t.livenessFile != "" {
+		return readLivenessFile(t.livenessFile, t.identity.Instance, t.now())
+	}
 	return readToolLiveness(filepath.Join(t.leaf, "@liveness"), t.identity.Instance, t.now())
 }
 
@@ -675,6 +725,22 @@ func readToolLiveness(path, instance string, now time.Time) (int64, bool) {
 }
 
 func readLivenessView(path, instance string, now time.Time) (int64, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
+	decoder.UseNumber()
+	var row toolLiveness
+	if err := decoder.Decode(&row); err != nil {
+		return 0, false
+	}
+	return row.chars(instance, now)
+}
+
+// readLivenessFile reads Blesbok's single-object state/liveness.json.
+func readLivenessFile(path, instance string, now time.Time) (int64, bool) {
 	file, err := os.Open(path)
 	if err != nil {
 		return 0, false

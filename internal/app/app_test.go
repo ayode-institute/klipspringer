@@ -96,28 +96,22 @@ func TestPrepareRefusesTargetStateAndExtraInstructions(t *testing.T) {
 	}
 }
 
-func TestPrepareProjectionFailureNeverPublishesReadiness(t *testing.T) {
-	mount, detach := testutil.Mount(t)
+func TestPrepareRefusesAMissingRegistryRoot(t *testing.T) {
 	root := t.TempDir()
 	if e := os.Chmod(root, 0700); e != nil {
 		t.Fatal(e)
 	}
 	snapshot, _ := instructionFixture(t)
 	ready := filepath.Join(root, "ready.json")
-	a := cli.Args{"instruction_snapshot": snapshot, "target_directory": t.TempDir(), "role": "reviewer", "state_root": filepath.Join(root, "state"), "sassaby_root": mount, "ready_file": ready}
-	if e := Prepare(context.Background(), a); e != nil {
-		t.Fatal("valid mounted twin", e)
-	}
-	before, _ := filepath.Glob(filepath.Join(root, "state/raw/*/*/*"))
-	detach()
+	state := filepath.Join(root, "state")
+	a := cli.Args{"instruction_snapshot": snapshot, "target_directory": t.TempDir(), "role": "reviewer", "state_root": state, "sassaby_root": filepath.Join(root, "missing-registry"), "ready_file": ready}
 	if e := Prepare(context.Background(), a); e == nil {
-		t.Fatal("detached mount accepted")
+		t.Fatal("missing registry root accepted")
 	}
 	if _, e := os.Stat(ready); !os.IsNotExist(e) {
-		t.Fatal("readiness survived failed publication", e)
+		t.Fatal("readiness survived failed preparation", e)
 	}
-	after, _ := filepath.Glob(filepath.Join(root, "state/raw/*/*/*"))
-	if len(after) != len(before) {
-		t.Fatal("detached mount allocated raw run")
+	if _, e := os.Stat(state); !os.IsNotExist(e) {
+		t.Fatal("failed preparation allocated raw run")
 	}
 }

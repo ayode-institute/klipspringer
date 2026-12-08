@@ -747,3 +747,41 @@ func TestToolsLogResumesAnOpenCall(t *testing.T) {
 	}
 	_ = records
 }
+
+// Storage-v2 reads the progress counter from Blesbok's atomic liveness.json,
+// not from a @liveness collection in the Sassaby leaf.
+func TestToolsLogReadsTheLocalLivenessSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(dir, "liveness.json")
+	write := func(chars int64) {
+		body, _ := json.Marshal(map[string]any{
+			"v": 1, "ts": time.Now().UTC().Format(time.RFC3339Nano), "instance": "instance-1",
+			"verdict": "working", "sinceStart": map[string]any{"toolArgChars": chars},
+		})
+		if err := os.WriteFile(livePath, append(body, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(100)
+	records := &toolsJournal{payloads: map[int64]any{}, digests: map[int64]string{}}
+	log := newToolsLogFile(filepath.Join(dir, "tools.jsonl"), livePath, records, toolsIdentity{
+		Issue: "ayode-institute/klipspringer#2", Agent: "agent", Step: "step", Instance: "instance-1",
+		Run: "host/date/run", Host: "host",
+	}, time.Second)
+	if log == nil {
+		t.Fatal("local tools log did not start")
+	}
+	log.begin("call_1", "shell", 0, nil, "", time.Now())
+	write(140)
+	log.Sample()
+	body, err := os.ReadFile(filepath.Join(dir, "tools.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"phase":"input"`) || !strings.Contains(string(body), `"inputCharsSoFar":40`) {
+		t.Fatalf("local liveness growth was not projected: %s", body)
+	}
+}

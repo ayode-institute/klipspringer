@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/ayode-institute/klipspringer/owned"
 )
 
 // supervisionEvery is how often the supervisor states what it sees. It is a
@@ -72,11 +74,34 @@ func startSupervise(parent context.Context, leaf, traceDir string, identity supe
 	if strings.TrimSpace(leaf) == "" {
 		return func() {}
 	}
+	return startSupervisor(parent, traceDir, identity, pid, func(record supervisionRecord) error {
+		return appendRow(filepath.Join(leaf, "@supervision"), record)
+	})
+}
+
+// startSuperviseState writes the supervision snapshot atomically to
+// <stateDir>/supervision.json. The file is replaced as one JSON object, so a
+// reader never sees a partial row or a growing collection.
+func startSuperviseState(parent context.Context, stateDir, traceDir string, identity superviseIdentity, pid func() int) func() {
+	if strings.TrimSpace(stateDir) == "" {
+		return func() {}
+	}
+	path := filepath.Join(stateDir, "supervision.json")
+	return startSupervisor(parent, traceDir, identity, pid, func(record supervisionRecord) error {
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		return owned.Atomic(path, append(encoded, '\n'))
+	})
+}
+
+func startSupervisor(parent context.Context, traceDir string, identity superviseIdentity, pid func() int, write func(supervisionRecord) error) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		supervise(ctx, leaf, traceDir, identity, pid, appendRow)
+		superviseTo(ctx, traceDir, identity, pid, write)
 	}()
 	var once sync.Once
 	return func() {
@@ -127,13 +152,21 @@ func supervise(ctx context.Context, leaf, traceDir string, identity superviseIde
 	if strings.TrimSpace(leaf) == "" {
 		return
 	}
-	path := filepath.Join(leaf, "@supervision")
-	write := func() {
+	superviseTo(ctx, traceDir, identity, pid, func(record supervisionRecord) error {
+		return appendRow(filepath.Join(leaf, "@supervision"), record)
+	})
+}
+
+// superviseTo samples the process table until ctx ends and hands each snapshot
+// to write. The writer owns the destination; this observer owns the cadence and
+// the facts it reports.
+func superviseTo(ctx context.Context, traceDir string, identity superviseIdentity, pid func() int, write func(supervisionRecord) error) {
+	sample := func() {
 		target := pid()
 		if target <= 0 {
 			return
 		}
-		record := supervisionRecord{
+		row := supervisionRecord{
 			V:        1,
 			TS:       time.Now().UTC().Format(time.RFC3339Nano),
 			Issue:    identity.Issue,
@@ -144,10 +177,10 @@ func supervise(ctx context.Context, leaf, traceDir string, identity superviseIde
 			Instance: identity.Instance,
 			PID:      target,
 		}
-		record.RSSBytes, record.CPUTicks, record.Alive = processStats(target)
-		record.LastJournalSeq, record.LastJournalAgeMs = journalProgress(traceDir)
-		record.OpenFiles = openFileCount(target)
-		_ = appendRow(path, record)
+		row.RSSBytes, row.CPUTicks, row.Alive = processStats(target)
+		row.LastJournalSeq, row.LastJournalAgeMs = journalProgress(traceDir)
+		row.OpenFiles = openFileCount(target)
+		_ = write(row)
 	}
 	// The guardian reports the child's identity asynchronously. Wait for it in
 	// short steps so the record starts with the instance rather than ten seconds
@@ -159,16 +192,16 @@ func supervise(ctx context.Context, leaf, traceDir string, identity superviseIde
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	write()
+	sample()
 	ticker := time.NewTicker(supervisionEvery)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			write()
+			sample()
 			return
 		case <-ticker.C:
-			write()
+			sample()
 		}
 	}
 }

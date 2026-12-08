@@ -53,6 +53,11 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			// The observer flag was added with the per-agent logs, for the same
 			// reason: the baseline records the parser it captured.
 			delete(result, "agent_observer")
+			// Storage-v2 destinations were added with the local state/log split,
+			// for the same reason: the baseline records the parser it captured.
+			delete(result, "storage_root")
+			delete(result, "state_dir")
+			delete(result, "log_dir")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {
@@ -86,6 +91,14 @@ func TestParserExplicitReviewBinding(t *testing.T) {
 	args := []string{"run", "--config=c", "--instructions=i", "--state-root=s", "--sassaby-root=m", "--review-id=review-1", "--review-segment-id=segment-2"}
 	parsed, err := Parse(args, "/cwd")
 	if err != nil || parsed.String("review_id") != "review-1" || parsed.String("review_segment_id") != "segment-2" {
+		t.Fatal(parsed, err)
+	}
+}
+
+func TestParserStorageV2Destinations(t *testing.T) {
+	args := []string{"run", "--config=c", "--instructions=i", "--state-root=s", "--sassaby-root=m", "--storage-root=/eland", "--state-dir=/eland/project/2/state", "--log-dir=/eland/project/2/logs/run/telemetry"}
+	parsed, err := Parse(args, "/cwd")
+	if err != nil || parsed.String("storage_root") != "/eland" || parsed.String("state_dir") != "/eland/project/2/state" || parsed.String("log_dir") != "/eland/project/2/logs/run/telemetry" {
 		t.Fatal(parsed, err)
 	}
 }

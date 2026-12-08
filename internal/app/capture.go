@@ -135,12 +135,21 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 	}
 	// Capture has no issue of its own. The external coordinator supplies the
 	// leaf and the step, and the leaf's own @session ready row supplies the
-	// instance identity every @tools/@supervision row will name.
+	// instance identity every local supervision/tool record will name.
 	leaf, external, e := externalAgent(a, mount)
 	if e != nil {
 		return e
 	}
-	run, e := runstore.Create(state, mount, a.String("role"), Redactor(""))
+	layout, e := storageLayoutFor(a, leaf)
+	if e != nil {
+		return e
+	}
+	if layout.Enabled {
+		if e = owned.EnsurePrivate(layout.StateDir); e != nil {
+			return e
+		}
+	}
+	run, e := runstore.Create(state, a.String("role"), Redactor(""))
 	if e != nil {
 		return e
 	}
@@ -150,6 +159,13 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 			_ = clearReady(a.String("ready_file"))
 		}
 	}()
+	logDir := ""
+	if layout.Enabled {
+		logDir = layout.LogDirFor(run.ID)
+		if e = owned.EnsurePrivate(logDir); e != nil {
+			return e
+		}
+	}
 	if _, e = run.CopyInstructions(snapshot); e != nil {
 		return e
 	}
@@ -200,10 +216,16 @@ func Capture(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+	toolsIdentityValue := toolsIdentity{
 		Issue: external.Issue, Agent: external.Agent, Step: external.Step, Instance: external.Instance,
 		Run: run.Relative, Host: run.Host,
-	}, toolsEvery)
+	}
+	var tools *toolsLog
+	if layout.Enabled {
+		tools = newToolsLogFile(filepath.Join(logDir, "tools.jsonl"), filepath.Join(layout.StateDir, "liveness.json"), run.Store, toolsIdentityValue, toolsEvery)
+	} else {
+		tools = newToolsLog(leaf, run.Store, toolsIdentityValue, toolsEvery)
+	}
 	tools.Resume()
 	go tools.Run(lifetime)
 	c, e := collector.New(lifetime, tools.Wrap(engine), token, run.ID)
@@ -372,10 +394,16 @@ loop:
 				// The capture process is the independent observer for the
 				// externally owned agent: it reads the process table and the
 				// gateway journal, not a heartbeat the agent sends.
-				stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentity{
+				superviseIdentityValue := superviseIdentity{
 					Issue: external.Issue, Run: run.Relative, Host: run.Host,
 					Agent: external.Agent, Step: external.Step, Instance: external.Instance,
-				}, func() int { return nativeIdentity.PID }, appendAgentRow)
+				}
+				nativePID := func() int { return nativeIdentity.PID }
+				if layout.Enabled {
+					stopSupervision = startSuperviseState(lifetime, layout.StateDir, gatewayDir, superviseIdentityValue, nativePID)
+				} else {
+					stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentityValue, nativePID, appendAgentRow)
+				}
 			}
 		}
 	}
@@ -436,13 +464,29 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	run, e := runstore.OpenPath(path, mount, Redactor(a.String("redact_env")))
+	layout, e := storageLayoutFor(a, leaf)
+	if e != nil {
+		return e
+	}
+	if layout.Enabled {
+		if e = owned.EnsurePrivate(layout.StateDir); e != nil {
+			return e
+		}
+	}
+	run, e := runstore.OpenPath(path, Redactor(a.String("redact_env")))
 	if e != nil {
 		return e
 	}
 	defer func() { result = errors.Join(result, run.Close()) }()
 	if e = run.Store.Replay(); e != nil {
 		return e
+	}
+	logDir := ""
+	if layout.Enabled {
+		logDir = layout.LogDirFor(run.ID)
+		if e = owned.EnsurePrivate(logDir); e != nil {
+			return e
+		}
 	}
 	grants, e := artifact.Open(a.Strings("capture_root"), nil)
 	if e != nil {
@@ -455,10 +499,16 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+	toolsIdentityValue := toolsIdentity{
 		Issue: external.Issue, Agent: external.Agent, Step: external.Step, Instance: external.Instance,
 		Run: run.Relative, Host: run.Host,
-	}, toolsEvery)
+	}
+	var tools *toolsLog
+	if layout.Enabled {
+		tools = newToolsLogFile(filepath.Join(logDir, "tools.jsonl"), filepath.Join(layout.StateDir, "liveness.json"), run.Store, toolsIdentityValue, toolsEvery)
+	} else {
+		tools = newToolsLog(leaf, run.Store, toolsIdentityValue, toolsEvery)
+	}
 	tools.Resume()
 	go tools.Run(lifetime)
 	c, e := collector.New(lifetime, tools.Wrap(engine), token, run.ID)
@@ -502,10 +552,17 @@ func Collect(ctx context.Context, a cli.Args) (result error) {
 	if err != nil {
 		return err
 	}
-	stopSupervision := startSupervise(lifetime, leaf, runGatewayDirectory(run.Store), superviseIdentity{
+	superviseIdentityValue := superviseIdentity{
 		Issue: external.Issue, Run: run.Relative, Host: run.Host,
 		Agent: external.Agent, Step: external.Step, Instance: external.Instance,
-	}, func() int { return nativeIdentity.PID }, appendAgentRow)
+	}
+	nativePID := func() int { return nativeIdentity.PID }
+	var stopSupervision func()
+	if layout.Enabled {
+		stopSupervision = startSuperviseState(lifetime, layout.StateDir, runGatewayDirectory(run.Store), superviseIdentityValue, nativePID)
+	} else {
+		stopSupervision = startSupervise(lifetime, leaf, runGatewayDirectory(run.Store), superviseIdentityValue, nativePID, appendAgentRow)
+	}
 	defer stopSupervision()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()

@@ -231,6 +231,15 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if leaf == mount || !within(leaf, mount) {
 		return errors.New("--registry-leaf must lie inside --sassaby-root")
 	}
+	layout, e := storageLayoutFor(a, leaf)
+	if e != nil {
+		return e
+	}
+	if layout.Enabled {
+		if e = owned.EnsurePrivate(layout.StateDir); e != nil {
+			return e
+		}
+	}
 	inputs, e := configuration.SnapshotInputs(ctx, a)
 	if e != nil {
 		return e
@@ -330,11 +339,18 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			result = errors.New(string(sanitizer.Bytes([]byte(result.Error()))))
 		}
 	}()
-	run, e := runstore.Create(state, mount, role, sanitizer)
+	run, e := runstore.Create(state, role, sanitizer)
 	if e != nil {
 		return e
 	}
 	defer func() { result = errors.Join(result, run.Close()) }()
+	logDir := ""
+	if layout.Enabled {
+		logDir = layout.LogDirFor(run.ID)
+		if e = owned.EnsurePrivate(logDir); e != nil {
+			return e
+		}
+	}
 	defer func() {
 		if result != nil {
 			_, err := run.Store.Emit("run.failed", map[string]any{"error": result.Error()}, "run.failed")
@@ -487,6 +503,9 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	gatewayReady := filepath.Join(working, "gateway-ready.json")
 	argv := []string{a.String("blesbok"), "-config", configPath, "-instructions", manifestPath, "-state-root", state, "-sassaby-root", mount, "-listen", "127.0.0.1:0", "-ready-file", gatewayReady, "-parent-pid", strconv.Itoa(os.Getpid()), "-redact-env", strings.Join(names, ",")}
+	if layout.Enabled {
+		argv = append(argv, "-storage-root", layout.Root, "-state-dir", layout.StateDir, "-log-dir", logDir)
+	}
 	argv = append(argv, gatewaySinkArguments(sinkEndpoint)...)
 	argv = append(argv, agentLogArguments(leaf, issueRef, a.String("ready_file"), filepath.Base(run.Path), step, agentTokenEnvironment, role, a.Bool("agent_observer"))...)
 	runID := a.String("attribution_run_id")
@@ -523,7 +542,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	var removeLive func() error
 	// stopSupervision is assigned when the instance process exists, and is
 	// invoked at the END of the teardown below. The order is deliberate: the
-	// closing @supervision row must observe the instance already gone.
+	// closing supervision snapshot must observe the instance already gone.
 	var stopSupervision func()
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
@@ -599,14 +618,20 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// The per-agent tool log projects the same events the collector acknowledges.
 	// It is created before the collector so no event can arrive before the
 	// observer exists.
-	tools := newToolsLog(leaf, run.Store, toolsIdentity{
+	toolsIdentityValue := toolsIdentity{
 		Issue:    issueRef,
 		Agent:    role,
 		Step:     a.String("step"),
 		Instance: filepath.Base(run.Path),
 		Run:      run.Relative,
 		Host:     run.Host,
-	}, toolsEvery)
+	}
+	var tools *toolsLog
+	if layout.Enabled {
+		tools = newToolsLogFile(filepath.Join(logDir, "tools.jsonl"), filepath.Join(layout.StateDir, "liveness.json"), run.Store, toolsIdentityValue, toolsEvery)
+	} else {
+		tools = newToolsLog(leaf, run.Store, toolsIdentityValue, toolsEvery)
+	}
 	go tools.Run(lifetime)
 	c, e = collector.New(lifetime, tools.Wrap(engine), collectorToken, run.ID)
 	if e != nil {
@@ -737,10 +762,16 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// wedged must be detectable even while every other process in the tree is
 	// healthy. The guardian reports the child's identity asynchronously, so the
 	// pid is resolved on each sample rather than captured here as zero.
-	stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentity{
+	superviseIdentityValue := superviseIdentity{
 		Issue: issueRef, Run: run.Relative, Host: run.Host,
 		Agent: role, Step: step, Instance: filepath.Base(run.Path),
-	}, func() int { return native.Child().PID }, appendAgentRow)
+	}
+	nativePID := func() int { return native.Child().PID }
+	if layout.Enabled {
+		stopSupervision = startSuperviseState(lifetime, layout.StateDir, gatewayDir, superviseIdentityValue, nativePID)
+	} else {
+		stopSupervision = startSupervise(lifetime, leaf, gatewayDir, superviseIdentityValue, nativePID, appendAgentRow)
+	}
 	// The gateway is closed until this declaration. It must carry the exact
 	// process identity the guardian reported, because the gateway compares it
 	// with /proc and proves the process descends from this launcher.
@@ -862,7 +893,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	if a.Bool("live_links") {
 		alias := filepath.Join("live", run.Host, strconv.Itoa(os.Getpid())+"-"+role)
-		removeLive, e = run.Mount.LiveAlias(alias)
+		removeLive, e = createLiveAlias(state, alias, run.Path)
 		if e != nil {
 			return e
 		}

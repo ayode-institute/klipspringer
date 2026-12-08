@@ -18,7 +18,6 @@ import (
 	"github.com/ayode-institute/klipspringer/internal/redact"
 	"github.com/ayode-institute/klipspringer/journal"
 	"github.com/ayode-institute/klipspringer/owned"
-	"github.com/ayode-institute/klipspringer/publication"
 	"github.com/ayode-institute/klipspringer/rawjson"
 	"os"
 	"path/filepath"
@@ -36,7 +35,6 @@ type Run struct {
 	closeOnce                      sync.Once
 	closeErr                       error
 	Store                          *journal.Store
-	Mount                          *publication.Mount
 	Directory                      *owned.Directory
 	Path, Relative, ID, Role, Host string
 	HostID                         string
@@ -45,7 +43,7 @@ type Run struct {
 func hash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // Create requires a private state root. No target checkout is a state root.
-func Create(state, mount, role string, r *redact.Redactor) (*Run, error) {
+func Create(state, role string, r *redact.Redactor) (*Run, error) {
 	host, e := os.Hostname()
 	if e != nil || !component.MatchString(host) || !component.MatchString(role) {
 		return nil, ErrRun
@@ -72,17 +70,11 @@ func Create(state, mount, role string, r *redact.Redactor) (*Run, error) {
 	name := now.Format("150405") + fmt.Sprintf("s%06dZ-%d-", now.Nanosecond()/1000, os.Getpid()) + role
 	relative := filepath.Join(host, now.Format("20060102"), name)
 	id := "klip-" + hash([]byte(relative))
-	// Verify the mount before allocating retained raw state.
-	projection, e := publication.Open(mount, relative, captureCodec{})
-	if e != nil {
-		return nil, e
-	}
 	dirs := []*owned.Directory{}
 	parent := root
 	for _, name := range []string{"raw", host, now.Format("20060102")} {
 		child, err := parent.Child(name)
 		if err != nil {
-			projection.Close()
 			for _, d := range dirs {
 				d.Close()
 			}
@@ -96,23 +88,23 @@ func Create(state, mount, role string, r *redact.Redactor) (*Run, error) {
 		x.Close()
 	}
 	if e != nil {
-		projection.Close()
 		return nil, e
 	}
 	path := filepath.Join(state, "raw", relative)
-	store, e := journal.Create(path, id, role, hostID, r, capturePublisher{projection})
+	// Klipspringer no longer projects capture rows into Sassaby. The raw journal
+	// is written and fsynced locally, and no publisher is configured.
+	store, e := journal.Create(path, id, role, hostID, r, nil)
 	if e != nil {
 		d.Close()
-		projection.Close()
 		return nil, e
 	}
-	run := &Run{Store: store, Mount: projection, Directory: d, Path: path, Relative: relative, ID: id, Role: role, Host: host, HostID: hostID}
+	run := &Run{Store: store, Directory: d, Path: path, Relative: relative, ID: id, Role: role, Host: host, HostID: hostID}
 	identity, e := owned.Current()
 	if e != nil {
 		run.Close()
 		return nil, e
 	}
-	meta := map[string]any{"application": "klipspringer", "rawFormatVersion": json.Number("3"), "registrySchemaVersion": json.Number("1"), "registryProjectionVersion": json.Number("2"), "run": relative, "runId": id, "role": role, "host": host, "hostId": hostID, "pid": json.Number(strconv.Itoa(identity.PID)), "ticksSinceBoot": identity.TicksSinceBoot, "bootId": identity.BootID}
+	meta := map[string]any{"application": "klipspringer", "rawFormatVersion": json.Number("3"), "registrySchemaVersion": json.Number("1"), "run": relative, "runId": id, "role": role, "host": host, "hostId": hostID, "pid": json.Number(strconv.Itoa(identity.PID)), "ticksSinceBoot": identity.TicksSinceBoot, "bootId": identity.BootID}
 	if _, e = store.Emit("manifest", meta, "manifest"); e != nil {
 		run.Close()
 		return nil, e
@@ -120,7 +112,7 @@ func Create(state, mount, role string, r *redact.Redactor) (*Run, error) {
 	return run, nil
 }
 func (r *Run) Close() error {
-	r.closeOnce.Do(func() { r.closeErr = errors.Join(r.Store.Close(), r.Directory.Close(), r.Mount.Close()) })
+	r.closeOnce.Do(func() { r.closeErr = errors.Join(r.Store.Close(), r.Directory.Close()) })
 	return r.closeErr
 }
 
@@ -182,7 +174,7 @@ func (r *Run) Bind(target, manifest string, raw []byte) (map[string]any, error) 
 	return binding, nil
 }
 
-func OpenPath(path, mount string, r *redact.Redactor) (*Run, error) {
+func OpenPath(path string, r *redact.Redactor) (*Run, error) {
 	if _, e := CanonicalDirectory(path); e != nil {
 		return nil, e
 	}
@@ -202,13 +194,8 @@ func OpenPath(path, mount string, r *redact.Redactor) (*Run, error) {
 		return nil, ErrRun
 	}
 	id := "klip-" + hash([]byte(rel))
-	projection, e := publication.Open(mount, rel, captureCodec{})
+	store, e := journal.Open(path, r, nil)
 	if e != nil {
-		return nil, e
-	}
-	store, e := journal.Open(path, r, capturePublisher{projection})
-	if e != nil {
-		projection.Close()
 		return nil, e
 	}
 	meta := store.Metadata()
@@ -216,14 +203,12 @@ func OpenPath(path, mount string, r *redact.Redactor) (*Run, error) {
 	hostID, identityErr := record.HostID(string(machineID))
 	if meta.RunID != id || hostErr != nil || identityErr != nil || meta.Host != hostID {
 		store.Close()
-		projection.Close()
 		return nil, ErrRun
 	}
 	d, e := owned.OpenDirectory(path)
 	if e != nil {
 		store.Close()
-		projection.Close()
 		return nil, e
 	}
-	return &Run{Store: store, Mount: projection, Directory: d, Path: path, Relative: rel, ID: id, Role: meta.Role, Host: parts[0], HostID: meta.Host}, nil
+	return &Run{Store: store, Directory: d, Path: path, Relative: rel, ID: id, Role: meta.Role, Host: parts[0], HostID: meta.Host}, nil
 }

@@ -11,6 +11,11 @@ https://ayode.institute
 These are isolated prototype measurements from 2026-11-29. They do not constitute
 an accepted implementation review, production adoption, or merge approval.
 
+Storage-v2 note (2026-12-08): Klipspringer no longer writes `registry-v2/` or a
+capture projection. The 37 baseline obligations remain mapped to the raw journal
+and local state/log writers; the registry storage measurement below is historical
+and is not produced by this build.
+
 - Complete current-source Go race suite: 144 tests passed. All 37 baseline
   obligations map to 44 distinct passing Go tests; the storage measurement
   runs separately because it is explicitly opt-in.

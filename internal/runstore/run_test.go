@@ -13,18 +13,16 @@ import (
 	"encoding/json"
 	"github.com/ayode-institute/klipspringer/internal/instructions"
 	"github.com/ayode-institute/klipspringer/internal/redact"
-	"github.com/ayode-institute/klipspringer/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestMountedRunHierarchyAndExactInstructionBinding(t *testing.T) {
-	mount, detach := testutil.Mount(t)
+func TestRunHierarchyAndExactInstructionBinding(t *testing.T) {
 	state := t.TempDir()
 	_ = os.Chmod(state, 0700)
-	r, e := Create(state, mount, "reviewer", redact.NewRedactor(nil))
+	r, e := Create(state, "reviewer", redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -72,23 +70,41 @@ func TestMountedRunHierarchyAndExactInstructionBinding(t *testing.T) {
 	if e != nil || len(rows) != 3 {
 		t.Fatal("durable binding events", rows, e)
 	}
-	if _, e = os.Stat(filepath.Join(mount, r.Relative, "registry-v2", "s00000000000000000001", "@events")); e != nil {
-		t.Fatal("shared projection missing", e)
+	if _, e = r.Store.Emit("ready", map[string]any{"safe": true}, "ready"); e != nil {
+		t.Fatal("raw journal stopped without a registry mount", e)
 	}
-	detach()
-	if _, e = r.Store.Emit("ready", map[string]any{"safe": true}, "ready"); e == nil {
-		t.Fatal("unmounted projection acknowledged")
+	// No registry-v2 tree may be written by a run. Walk the state root and the
+	// journal's own manifest to prove the capture is raw-only.
+	if e = filepath.WalkDir(state, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == "registry-v2" {
+			t.Errorf("registry-v2 written under %s", path)
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	body, e := os.ReadFile(filepath.Join(r.Path, "manifest.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if strings.Contains(string(body), "registryProjectionVersion") {
+		t.Fatalf("run manifest still declares a registry projection: %s", body)
 	}
 }
-func TestRunRefusesPlainDirectoryBeforeAllocating(t *testing.T) {
+func TestRunRefusesAPublicStateRoot(t *testing.T) {
 	state := t.TempDir()
-	_ = os.Chmod(state, 0700)
-	if r, e := Create(state, t.TempDir(), "reviewer", redact.NewRedactor(nil)); e == nil {
+	if e := os.Chmod(state, 0755); e != nil {
+		t.Fatal(e)
+	}
+	if r, e := Create(state, "reviewer", redact.NewRedactor(nil)); e == nil {
 		r.Close()
-		t.Fatal("plain registry directory accepted")
+		t.Fatal("public state root accepted")
 	}
 	names, e := os.ReadDir(state)
 	if e != nil || len(names) != 0 {
-		t.Fatal("raw created before mount admission", names, e)
+		t.Fatal("raw created before state admission", names, e)
 	}
 }

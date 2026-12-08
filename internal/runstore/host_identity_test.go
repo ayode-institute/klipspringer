@@ -15,16 +15,15 @@ import (
 
 	"github.com/ayode-institute/klipspringer/internal/record"
 	"github.com/ayode-institute/klipspringer/internal/redact"
-	"github.com/ayode-institute/klipspringer/internal/testutil"
+	"github.com/ayode-institute/klipspringer/journal"
 )
 
-func TestMountedReferenceUsesOpaqueHostIdentity(t *testing.T) {
-	mount, _ := testutil.Mount(t)
+func TestReferenceUsesOpaqueHostIdentity(t *testing.T) {
 	state := t.TempDir()
 	if e := os.Chmod(state, 0700); e != nil {
 		t.Fatal(e)
 	}
-	run, e := Create(state, mount, "reviewer", redact.NewRedactor(nil))
+	run, e := Create(state, "reviewer", redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -43,29 +42,27 @@ func TestMountedReferenceUsesOpaqueHostIdentity(t *testing.T) {
 	}
 	defer root.Close()
 
-	b, e := os.ReadFile(filepath.Join(mount, run.Relative, "registry-v2", "s00000000000000000001", "@events"))
+	ref, e := run.Store.CommittedReference(1)
 	if e != nil {
 		t.Fatal(e)
 	}
-	lines := bytes.Split(bytes.TrimSpace(b), []byte{'\n'})
-	if len(lines) != 2 {
-		t.Fatal("expected one event and metadata")
-	}
-	decoded, e := record.Decode(lines[0])
-	if e != nil {
-		t.Fatal(e)
-	}
-	if decoded.CaptureEvent.Artifact.Host != host {
+	if ref.Host != host {
 		t.Fatal("reference host is not the opaque host identity")
 	}
 	// The row's own claim about the bytes it points at is checked, not trusted.
-	if e = record.VerifyExtent(context.Background(), root, decoded.CaptureEvent.Artifact); e != nil {
+	event, e := journal.ReferenceOf(context.Background(), run.Path, ref)
+	if e != nil || event.Sequence != 1 {
+		t.Fatalf("committed reference did not verify: %+v %v", event, e)
+	}
+	journalPath := filepath.Join(run.Path, "journal", filepath.Base(ref.Path))
+	before, e := os.ReadFile(journalPath)
+	if e != nil {
 		t.Fatal(e)
 	}
 	if e = run.Close(); e != nil {
 		t.Fatal(e)
 	}
-	reopened, e := OpenPath(run.Path, mount, redact.NewRedactor(nil))
+	reopened, e := OpenPath(run.Path, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal("opaque host must survive reopen", e)
 	}
@@ -76,11 +73,11 @@ func TestMountedReferenceUsesOpaqueHostIdentity(t *testing.T) {
 	if e = reopened.Store.Replay(); e != nil {
 		t.Fatal(e)
 	}
-	after, e := os.ReadFile(filepath.Join(mount, run.Relative, "registry-v2", "s00000000000000000001", "@events"))
-	if e != nil || !bytes.Equal(b, after) {
-		t.Fatal("replay changed reference bytes", e)
+	after, e := os.ReadFile(journalPath)
+	if e != nil || !bytes.Equal(before, after) {
+		t.Fatal("replay changed raw journal bytes", e)
 	}
-	if bytes.Contains(b, bytes.TrimSpace(machine)) {
+	if bytes.Contains(before, bytes.TrimSpace(machine)) {
 		t.Fatal("machine identity leaked")
 	}
 }

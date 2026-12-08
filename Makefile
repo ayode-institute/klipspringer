@@ -10,7 +10,7 @@ build:
 	go build -trimpath -o bin/klipspringer ./cmd/klipspringer
 
 check:
-	test -z "$$(gofmt -l cmd internal plugin journal rawjson publication)"
+	test -z "$$(gofmt -l cmd internal plugin journal rawjson)"
 	go vet ./...
 	go test -count=1 ./internal/sourcecheck
 	node --check plugin/server.mjs

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/ayode-institute/klipspringer/internal/cli"
 	"github.com/ayode-institute/klipspringer/internal/configuration"
 	"github.com/ayode-institute/klipspringer/internal/redact"
 	"github.com/ayode-institute/klipspringer/internal/runstore"
@@ -32,14 +33,18 @@ import (
 )
 
 func TestRealOwnedRuntimeCapturesAndDrains(t *testing.T) {
-	testRealOwnedRuntimeCapturesAndDrains(t, false)
+	testRealOwnedRuntimeCapturesAndDrains(t, false, false)
 }
 
 func TestRealJSONConfigurationCapturesAndDrains(t *testing.T) {
-	testRealOwnedRuntimeCapturesAndDrains(t, true)
+	testRealOwnedRuntimeCapturesAndDrains(t, true, false)
 }
 
-func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
+func TestRealStorageV2CapturesAndDrains(t *testing.T) {
+	testRealOwnedRuntimeCapturesAndDrains(t, false, true)
+}
+
+func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2 bool) {
 	binary, blesbok, native := os.Getenv("KLIP_BINARY"), os.Getenv("BLESBOK"), os.Getenv("OPENCODE")
 	if binary == "" || blesbok == "" || native == "" {
 		t.Skip("requires compiled Go supervisor and real dependencies")
@@ -49,8 +54,9 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	if e := os.Chmod(root, 0700); e != nil {
 		t.Fatal(e)
 	}
-	// Every run serves one issue. The leaf is the instance's address, not a
-	// test-only decoration: it is what makes @tools/@liveness/@supervision exist.
+	// Every run serves one issue. The leaf is the agent-log address, not a
+	// test-only decoration: it is what makes @session and the legacy per-agent
+	// collections exist.
 	leaf := filepath.Join(mount, "fixture-project", "00", "00", "00", "02", "fixture-project-00000002")
 	if e := os.MkdirAll(leaf, 0700); e != nil {
 		t.Fatal(e)
@@ -143,17 +149,25 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	}
 	readyPath := filepath.Join(root, "ready.json")
 	state := filepath.Join(root, "state")
+	storageRoot := filepath.Join(root, "eland")
 	log, e := os.Create(filepath.Join(root, "runner.log"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--registry-leaf", leaf, "--issue-ref", "ayode-institute/fixture-project#2", "--step", "fixture-step-3", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0")
+	runArgs := []string{binary, "run", "--config", filepath.Join(root, "agents.json"), "--instructions", filepath.Join(root, "manifest.json"), "--state-root", state, "--sassaby-root", mount, "--cwd", root, "--blesbok", blesbok, "--opencode", native, "--offline-test", "--live-links", "--registry-leaf", leaf, "--issue-ref", "ayode-institute/fixture-project#2", "--step", "fixture-step-3", "--ready-file", readyPath, "--prompt-file", filepath.Join(root, "prompt.txt"), "--duration", "0"}
+	if storageV2 {
+		runArgs = append(runArgs, "--storage-root", storageRoot)
+	}
+	cmd := exec.Command(runArgs[0], runArgs[1:]...)
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 		cmd.Args = append(cmd.Args, "--review-id", "review-native", "--review-segment-id", "segment-native")
 	}
 	if jsonLaunch {
 		options := map[string]any{"config": filepath.Join(root, "agents.json"), "instructions": filepath.Join(root, "manifest.json"), "state-root": state, "sassaby-root": mount, "cwd": root, "blesbok": blesbok, "opencode": native, "offline-test": true, "live-links": true, "registry-leaf": leaf, "issue-ref": "ayode-institute/fixture-project#2", "step": "fixture-step-3", "ready-file": readyPath, "prompt-file": filepath.Join(root, "prompt.txt"), "duration": 0}
+		if storageV2 {
+			options["storage-root"] = storageRoot
+		}
 		if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
 			options["review-id"], options["review-segment-id"] = "review-native", "segment-native"
 		}
@@ -330,7 +344,7 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	}
 	shutdownSeconds := time.Since(stopTime).Seconds()
 	t.Logf("performance startupToReadySeconds=%.6f sigintToExitSeconds=%.6f supervisorPeakRSSKiB=%d samplingMilliseconds=50", startupSeconds, shutdownSeconds, peakRSS.Load())
-	run, e := runstore.OpenPath(ready["runDir"].(string), mount, redact.NewRedactor(nil))
+	run, e := runstore.OpenPath(ready["runDir"].(string), redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -347,6 +361,37 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 		if !kinds[kind] {
 			t.Errorf("missing %s; kinds=%v", kind, kinds)
 		}
+	}
+	if storageV2 {
+		layout, err := storageLayoutFor(cli.Args{"storage_root": storageRoot, "registry_leaf": leaf}, leaf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		supervision, err := os.ReadFile(filepath.Join(layout.StateDir, "supervision.json"))
+		if err != nil {
+			t.Fatalf("storage v2 supervision snapshot missing: %v", err)
+		}
+		if !strings.Contains(string(supervision), `"step":"fixture-step-3"`) || !strings.Contains(string(supervision), `"instance"`) || !strings.Contains(string(supervision), `"alive":false`) {
+			t.Fatalf("supervision snapshot lost the closing identity: %s", supervision)
+		}
+		telemetry, err := os.ReadFile(filepath.Join(layout.LogDirFor(run.ID), "tools.jsonl"))
+		if err != nil {
+			t.Fatalf("storage v2 tool telemetry missing: %v", err)
+		}
+		if !strings.Contains(string(telemetry), `"callId":"call_fixture"`) || !strings.Contains(string(telemetry), `"phase":"start"`) || !strings.Contains(string(telemetry), `"phase":"end"`) {
+			t.Fatalf("tool telemetry lost the fixture call: %s", telemetry)
+		}
+	}
+	if err := filepath.WalkDir(mount, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == "registry-v2" {
+			t.Errorf("registry-v2 written under the Sassaby mount: %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	denialObserved := false
 	for _, row := range history {
@@ -374,16 +419,20 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 		t.Fatal("denied session context not captured")
 	}
 	// The issue leaf is the per-agent address: the run is only complete if the
-	// four collections exist and name this step and the failed end state of the
-	// supervised process.
-	for collection, markers := range map[string][]string{
-		"@session":     {`"kind":"ready"`, `"kind":"bound"`, `"step":"fixture-step-3"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"provider":"fixture"`, `"collections":["provider","liveness","session","summary"]`, `"liveLink":true`, `"readyFile":"`},
-		"@liveness":    {`"step":"fixture-step-3"`, `"instance"`, `"issue":"ayode-institute/fixture-project#2"`, `"sessionId":"ses_`, `"message":{`, `"partsByType":`, `"provider":"fixture"`},
-		"@summary":     {`"turns":`, `"modelCalls":`},
-		"@provider":    {`"attempt":`, `"provider":"fixture"`},
-		"@tools":       {`"callId":"call_fixture"`, `"phase":"start"`, `"phase":"end"`, `"issue":"ayode-institute/fixture-project#2"`},
-		"@supervision": {`"step":"fixture-step-3"`, `"alive":false`, `"issue":"ayode-institute/fixture-project#2"`},
-	} {
+	// session row exists and the failed end state of the supervised process was
+	// recorded. Storage-v2 runs keep Klipspringer's own records local, so their
+	// @tools/@supervision collections must not exist.
+	expectations := map[string][]string{
+		"@session": {"\"kind\":\"ready\"", "\"kind\":\"bound\"", "\"step\":\"fixture-step-3\"", "\"issue\":\"ayode-institute/fixture-project#2\"", "\"sessionId\":\"ses_", "\"provider\":\"fixture\"", "\"collections\":[\"provider\",\"liveness\",\"session\",\"summary\"]", "\"liveLink\":true", "\"readyFile\":\""},
+	}
+	if !storageV2 {
+		expectations["@liveness"] = []string{"\"step\":\"fixture-step-3\"", "\"instance\"", "\"issue\":\"ayode-institute/fixture-project#2\"", "\"sessionId\":\"ses_", "\"message\":{", "\"partsByType\":", "\"provider\":\"fixture\""}
+		expectations["@summary"] = []string{"\"turns\":", "\"modelCalls\":"}
+		expectations["@provider"] = []string{"\"attempt\":", "\"provider\":\"fixture\""}
+		expectations["@tools"] = []string{"\"callId\":\"call_fixture\"", "\"phase\":\"start\"", "\"phase\":\"end\"", "\"issue\":\"ayode-institute/fixture-project#2\""}
+		expectations["@supervision"] = []string{"\"step\":\"fixture-step-3\"", "\"alive\":false", "\"issue\":\"ayode-institute/fixture-project#2\""}
+	}
+	for collection, markers := range expectations {
 		body, e := os.ReadFile(filepath.Join(leaf, collection))
 		if e != nil {
 			t.Fatalf("%s was not published: %v", collection, e)
@@ -394,13 +443,22 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 			}
 		}
 	}
-	// liveLink belongs to the session row; the liveness schema does not carry it.
-	livenessBody, e := os.ReadFile(filepath.Join(leaf, "@liveness"))
-	if e != nil {
-		t.Fatal(e)
+	if storageV2 {
+		for _, collection := range []string{"@tools", "@supervision"} {
+			if _, e := os.Stat(filepath.Join(leaf, collection)); !os.IsNotExist(e) {
+				t.Fatalf("storage v2 wrote %s into the Sassaby leaf: %v", collection, e)
+			}
+		}
 	}
-	if strings.Contains(string(livenessBody), `"liveLink"`) {
-		t.Fatal("@liveness still carries liveLink, which is a session fact")
+	// liveLink belongs to the session row; the liveness schema does not carry it.
+	if !storageV2 {
+		livenessBody, e := os.ReadFile(filepath.Join(leaf, "@liveness"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if strings.Contains(string(livenessBody), `"liveLink"`) {
+			t.Fatal("@liveness still carries liveLink, which is a session fact")
+		}
 	}
 	verifyStatelessGateway(t, ready["blesbokRunDir"].(string))
 	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
@@ -411,9 +469,6 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	}
 	if e = run.Store.Replay(); e != nil {
 		t.Fatal(e)
-	}
-	if os.Getenv("KLIP_TEST_REVIEW_BINDING") == "1" {
-		verifyProjectedNativeCorrelation(t, run.Store, filepath.Join(mount, run.Relative))
 	}
 	e = filepath.WalkDir(filepath.Join(state, "raw"), func(path string, d os.DirEntry, e error) error {
 		if e != nil {
@@ -437,6 +492,10 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch bool) {
 	matches, _ := filepath.Glob(filepath.Join(mount, "live", "*", "*-assistant"))
 	if len(matches) != 0 {
 		t.Fatal("live alias retained", matches)
+	}
+	localLive, _ := filepath.Glob(filepath.Join(state, "live", "*", "*-assistant"))
+	if len(localLive) != 0 {
+		t.Fatal("local live alias retained", localLive)
 	}
 	t.Logf("real OpenCode/Blesbok/Go capture passed: provider calls=%d, journal events=%d", calls.Load(), len(history))
 }

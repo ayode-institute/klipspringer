@@ -88,10 +88,10 @@ func mustJSON(t *testing.T, value any) []byte {
 	return b
 }
 
-// A published reference is the only coordinates a consumer needs; resolving it
+// A committed reference is the only coordinates a consumer needs; resolving it
 // must validate the retained bytes, and reading by sequence must validate the
 // journal it walks.
-func TestPublishedReferenceAndSequenceReadResolveTheSameEvent(t *testing.T) {
+func TestCommittedReferenceAndSequenceReadResolveTheSameEvent(t *testing.T) {
 	publisher := &fakePublisher{}
 	store, path := fixture(t, publisher)
 	for i := 1; i <= 3; i++ {
@@ -99,7 +99,7 @@ func TestPublishedReferenceAndSequenceReadResolveTheSameEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ref, err := store.PublishedReference(2)
+	ref, err := store.CommittedReference(2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestPublishedReferenceAndSequenceReadResolveTheSameEvent(t *testing.T) {
 	}
 }
 
-func TestPublishedReferenceRequiresAcknowledgement(t *testing.T) {
+func TestCommittedReferenceDoesNotRequireAPublisher(t *testing.T) {
 	path := t.TempDir()
 	if err := os.Chmod(path, 0700); err != nil {
 		t.Fatal(err)
@@ -134,7 +134,15 @@ func TestPublishedReferenceRequiresAcknowledgement(t *testing.T) {
 	if _, err = s.Emit("tool.result", map[string]any{"body": "value"}, "event-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.PublishedReference(1); err == nil {
-		t.Fatal("offline journal claimed publication")
+	ref, err := s.CommittedReference(1)
+	if err != nil {
+		t.Fatalf("a committed raw event was not readable without a publisher: %v", err)
+	}
+	event, err := ReferenceOf(t.Context(), path, ref)
+	if err != nil || event.Sequence != 1 || event.EventID != "event-1" {
+		t.Fatalf("committed reference did not resolve: %+v %v", event, err)
+	}
+	if _, err = s.CommittedReference(2); err == nil {
+		t.Fatal("absent sequence claimed committed")
 	}
 }
