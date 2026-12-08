@@ -132,7 +132,7 @@ func Accept(ctx context.Context, run *runstore.Run, args cli.Args, inputs map[st
 	if err != nil {
 		return zero, nil, err
 	}
-	if _, err = run.Store.PublishedReference(sequence); err != nil {
+	if _, err = run.Store.CommittedReference(sequence); err != nil {
 		return zero, nil, err
 	}
 	ref := Reference{1, run.Path, sequence}

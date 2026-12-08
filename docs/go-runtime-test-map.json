@@ -31,14 +31,13 @@
     "baselineFile": "tests/test_capture_progress.py",
     "test": "test_attachment_and_large_event_resolvable_from_registry",
     "newPackage": [
-      "internal/journal",
-      "internal/publication"
+      "internal/journal"
     ],
     "obligation": "retain equivalent new-format behavior and negative controls",
     "legacyScopeNote": null,
     "status": "verified on 2026-11-29; see VALIDATION.md",
     "goTests": [
-      "TestMountedJournalEndToEndReferencesAndRepair",
+      "TestCommittedReferenceAndSequenceReadResolveTheSameEvent",
       "TestBoundedPackingRolloverAndRedaction",
       "TestAttachmentRetryDoesNotAllocateAgain"
     ],
@@ -236,15 +235,13 @@
     "baselineFile": "tests/test_core.py",
     "test": "test_mount_loss_preserves_raw_without_projection",
     "newPackage": [
-      "internal/publication",
       "internal/runstore"
     ],
     "obligation": "retain equivalent new-format behavior and negative controls",
     "legacyScopeNote": null,
     "status": "verified on 2026-11-29; see VALIDATION.md",
     "goTests": [
-      "TestMountedDetachRefusesWithoutBackingWrite",
-      "TestMountedRunHierarchyAndExactInstructionBinding"
+      "TestRunHierarchyAndExactInstructionBinding"
     ],
     "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
   },
@@ -442,20 +439,6 @@
   },
   {
     "baselineFile": "tests/test_registry.py",
-    "test": "test_ten_thousand_events_chunks_and_restart",
-    "newPackage": [
-      "internal/publication"
-    ],
-    "obligation": "retain equivalent new-format behavior and negative controls",
-    "legacyScopeNote": null,
-    "status": "verified on 2026-11-29; see VALIDATION.md",
-    "goTests": [
-      "TestMountedTenThousandStorageMeasurement"
-    ],
-    "evidenceCommand": "KLIP_STORAGE_MEASURE=1 go test -count=1 -run TestMountedTenThousandStorageMeasurement ./internal/publication"
-  },
-  {
-    "baselineFile": "tests/test_registry.py",
     "test": "test_ranges_changed_missing_symlink_and_incomplete",
     "newPackage": [
       "internal/artifact",
@@ -474,15 +457,14 @@
     "baselineFile": "tests/test_registry.py",
     "test": "test_interrupted_replay_is_idempotent_and_legacy_is_unchanged",
     "newPackage": [
-      "internal/journal",
-      "internal/publication"
+      "internal/journal"
     ],
     "obligation": "retain equivalent new-format behavior and negative controls",
     "legacyScopeNote": "legacy hash/format preservation portion excluded; interrupted replay and untouched prior captures still required",
     "status": "verified on 2026-11-29; see VALIDATION.md",
     "goTests": [
-      "TestMountedBatchReplayRefusesConflictsAndRepairsMissingSuffix",
-      "TestUnsupportedHistoryIsUntouched"
+      "TestUnsupportedHistoryIsUntouched",
+      "TestCommittedReferenceAndSequenceReadResolveTheSameEvent"
     ],
     "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
   },
@@ -491,13 +473,13 @@
     "test": "test_registry_path_range_and_identity_checks",
     "newPackage": [
       "internal/artifact",
-      "internal/publication"
+      "internal/journal"
     ],
     "obligation": "retain equivalent new-format behavior and negative controls",
     "legacyScopeNote": null,
     "status": "verified on 2026-11-29; see VALIDATION.md",
     "goTests": [
-      "TestMountedJournalEndToEndReferencesAndRepair",
+      "TestCommittedReferenceAndSequenceReadResolveTheSameEvent",
       "TestExactFileGrantDoesNotGrantItsParent"
     ],
     "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
@@ -546,5 +528,20 @@
       "TestReconciliationRestoresHistoryAndShellCursor"
     ],
     "evidenceCommand": "KLIP_FUSE_TEST=1 go test -race -count=1 ./..."
+  },
+  {
+    "baselineFile": "tests/test_registry.py",
+    "test": "test_ten_thousand_events_chunks_and_restart",
+    "newPackage": [
+      "internal/journal"
+    ],
+    "obligation": "retain equivalent raw-journal behavior and negative controls",
+    "legacyScopeNote": "registry collection measurement excluded by storage v2; raw journal segmentation, bounded packing and restart remain required",
+    "status": "updated for storage v2; see VALIDATION.md",
+    "goTests": [
+      "TestBoundedPackingRolloverAndRedaction",
+      "TestRestartReplaysProjectionFailureWithoutRawDuplication"
+    ],
+    "evidenceCommand": "go test -race -count=1 ./journal"
   }
 ]

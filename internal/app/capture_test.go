@@ -251,7 +251,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		t.Fatal("surviving native runtime lost embedded asset", e)
 	}
 	runDir := ready["runDir"].(string)
-	run, e := runstore.OpenPath(runDir, mount, redact.NewRedactor(nil))
+	run, e := runstore.OpenPath(runDir, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -305,7 +305,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		t.Fatalf("collect poisoned after malformed hook: status=%d error=%v", status, err)
 	}
 	stopChild(t, restart)
-	run, e = runstore.OpenPath(runDir, mount, redact.NewRedactor(nil))
+	run, e = runstore.OpenPath(runDir, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -11,8 +11,12 @@
       "tests": ["internal/cli:TestRunConfigurationRefusesOversizedInput", "internal/configuration:TestEveryConfigurationInputHasABoundedRead"]
     },
     {
-      "behavior": "Checked registry publication, live reader and frozen operational inputs",
+      "behavior": "Raw journal commitment, live reader and frozen operational inputs",
       "tests": ["internal/configuration:TestPublishedConfigurationLiveReadAndFrozenInputs", "internal/configuration:TestConfigurationPublicationFailureWithholdsReference", "internal/configuration:TestConfigurationReferenceFileIsClosedAndLive"]
+    },
+    {
+      "behavior": "Storage-v2 supervision and tool telemetry stay local; no registry-v2 projection is written",
+      "tests": ["internal/app:TestStorageV2WritesLocalStateAndTelemetryOnly", "internal/runstore:TestRunHierarchyAndExactInstructionBinding"]
     },
     {
       "behavior": "Reference containment, corruption refusal and bounded replay",

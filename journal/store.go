@@ -4,8 +4,9 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 // https://ayode.institute
 
-// Package journal persists redacted raw events before checked publication. It
-// carries no record vocabulary: a caller maps a projection into its own format.
+// Package journal persists redacted raw events. The raw journal is authoritative;
+// a caller may configure an optional publisher for its own projection, but
+// Klipspringer no longer publishes a capture projection into Sassaby.
 package journal
 
 import (
@@ -80,9 +81,12 @@ type Event struct {
 
 // Manifest declares a run's format versions and identity when it is created, and is what Open verifies.
 type Manifest struct {
-	RawFormatVersion          int    `json:"rawFormatVersion"`
-	RegistrySchemaVersion     int    `json:"registrySchemaVersion"`
-	RegistryProjectionVersion int    `json:"registryProjectionVersion"`
+	RawFormatVersion      int `json:"rawFormatVersion"`
+	RegistrySchemaVersion int `json:"registrySchemaVersion"`
+	// RegistryProjectionVersion is retained only so a run captured before the
+	// storage reset can still be reopened. New runs omit it: the raw journal is
+	// authoritative and there is no registry projection to version.
+	RegistryProjectionVersion int    `json:"registryProjectionVersion,omitempty"`
 	Version                   int    `json:"version"`
 	RunID                     string `json:"runId"`
 	Role                      string `json:"role"`
@@ -232,7 +236,7 @@ func Create(directory, runID, role, host string, r Redactor, p Publisher) (*Stor
 			return nil, ErrRaw
 		}
 	}
-	meta := Manifest{Version: 3, RawFormatVersion: 3, RegistrySchemaVersion: 1, RegistryProjectionVersion: 2, RunID: runID, Role: role, Host: host}
+	meta := Manifest{Version: 3, RawFormatVersion: 3, RegistrySchemaVersion: 1, RunID: runID, Role: role, Host: host}
 	b, e := canonical(meta)
 	if e == nil {
 		e = d.Atomic("manifest.json", b)
@@ -258,7 +262,7 @@ func readManifest(d *owned.Directory) (Manifest, []byte, error) {
 	if _, e = rawjson.Decode(b); e != nil {
 		return meta, nil, ErrRaw
 	}
-	if json.Unmarshal(b, &meta) != nil || meta.Version != 3 || meta.RawFormatVersion != 3 || meta.RegistrySchemaVersion != 1 || meta.RegistryProjectionVersion != 2 || !identifier.MatchString(meta.RunID) || !identifier.MatchString(meta.Role) || !identifier.MatchString(meta.Host) {
+	if json.Unmarshal(b, &meta) != nil || meta.Version != 3 || meta.RawFormatVersion != 3 || meta.RegistrySchemaVersion != 1 || (meta.RegistryProjectionVersion != 0 && meta.RegistryProjectionVersion != 2) || !identifier.MatchString(meta.RunID) || !identifier.MatchString(meta.Role) || !identifier.MatchString(meta.Host) {
 		return meta, nil, ErrRaw
 	}
 	normal, _ := canonical(meta)
@@ -315,12 +319,14 @@ func openLocked(path string, d *owned.Directory, lock *os.File, meta Manifest, r
 		s.Close()
 		return nil, e
 	}
-	if marker, err := s.dir.OpenFile("projection-failed.json", os.O_RDONLY); err == nil {
-		marker.Close()
-		s.pending = true
-	} else if !os.IsNotExist(err) {
-		s.Close()
-		return nil, err
+	if s.publisher != nil {
+		if marker, err := s.dir.OpenFile("projection-failed.json", os.O_RDONLY); err == nil {
+			marker.Close()
+			s.pending = true
+		} else if !os.IsNotExist(err) {
+			s.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -610,7 +616,8 @@ func (s *Store) emitLocked(kind string, data any, eventID string, prepared bool)
 	return event.Sequence, nil
 }
 
-// Replay re-reads the raw journal and republishes what it holds, repairing a projection that diverged.
+// Replay re-reads the raw journal and validates it. When a publisher is
+// configured, it also republishes retained history in one checked pass.
 func (s *Store) Replay() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -671,8 +678,8 @@ func (s *Store) replayLocked() error {
 		if err := s.dir.Remove("projection-failed.json"); err != nil {
 			return err
 		}
-		s.pending = false
 	}
+	s.pending = false
 	return nil
 }
 

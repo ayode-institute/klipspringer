@@ -20,14 +20,15 @@ import (
 	"github.com/ayode-institute/klipspringer/owned"
 )
 
-// PublishedReference returns the retained artifact of one event only after the
-// publisher acknowledged it. An offline journal without a publisher must never
-// claim publication.
-func (s *Store) PublishedReference(sequence int64) (Reference, error) {
+// CommittedReference returns the retained raw artifact of one event that this
+// journal has already committed. It never requires a publisher: the raw append,
+// fsync and decode are the commitment, and the reference is the exact extent of
+// those retained bytes.
+func (s *Store) CommittedReference(sequence int64) (Reference, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.failed != nil || s.pending || s.publisher == nil || sequence < 1 || sequence > int64(len(s.events)) {
-		return Reference{}, ErrProjection
+	if s.closed || s.failed != nil || sequence < 1 || sequence > int64(len(s.events)) {
+		return Reference{}, ErrRaw
 	}
 	return s.events[sequence-1].reference, nil
 }

@@ -4,9 +4,11 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 // https://ayode.institute
 
-// Package record is Klipspringer's own on-disk record format: the envelope and the
-// one payload this repository publishes, its canonical encoding, and the rules
-// that make a published row verifiable.
+// Package record is Klipspringer's legacy on-disk record format: the envelope and
+// the one payload older builds published, its canonical encoding, and the rules
+// that make a published row verifiable. The current build reads these rows but no
+// longer publishes a capture projection; `Correlation` remains the request wire
+// contract shared with the review proxy.
 //
 // Klipspringer used to take these types from a module shared with another
 // consumer. The types were never shared in a useful sense: this repository wrote
@@ -30,7 +32,7 @@ const SchemaVersion = 1
 // under a build that can still read yesterday's run.
 const Owner = "klipspringer"
 
-// KindCaptureEvent is the only kind this repository publishes.
+// KindCaptureEvent is the only kind this repository reads.
 const KindCaptureEvent = "capture-event"
 
 const (

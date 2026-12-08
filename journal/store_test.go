@@ -356,7 +356,7 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := bytes.Replace(original, []byte(`"registryProjectionVersion":2`), []byte(`"registryProjectionVersion":1`), 1)
+	old := bytes.Replace(original, []byte(`"rawFormatVersion":3`), []byte(`"rawFormatVersion":2`), 1)
 	if bytes.Equal(old, original) {
 		t.Fatal("test did not change selected marker")
 	}
@@ -377,6 +377,53 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 	if err != nil || !bytes.Equal(old, after) || publisher.calls != 0 {
 		t.Fatal("refusal changed evidence", err)
 	}
+}
+
+// A new run has no registry projection to version. The raw journal is the
+// authority, and the manifest must say so by carrying no projection marker.
+func TestManifestOmitsRegistryProjectionVersion(t *testing.T) {
+	store, directory := fixture(t, &fakePublisher{})
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(directory, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte("registryProjectionVersion")) {
+		t.Fatalf("new manifest still declares a registry projection: %s", body)
+	}
+}
+
+// A run captured before the storage reset still carries the old marker. It must
+// remain readable; the marker is accepted but never required.
+func TestLegacyProjectionMarkerStillOpens(t *testing.T) {
+	publisher := &fakePublisher{}
+	store, directory := fixture(t, publisher)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "manifest.json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := Manifest{Version: 3, RawFormatVersion: 3, RegistrySchemaVersion: 1, RegistryProjectionVersion: 2, RunID: "run-1", Role: "reviewer", Host: "host-1"}
+	encoded, err := canonical(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(directory, ".lock")); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Open(directory, redact.NewRedactor(nil), publisher)
+	if err != nil {
+		t.Fatalf("legacy run refused: %v; old manifest was %s", err, body)
+	}
+	opened.Close()
 }
 
 // A projecting row cites (srcSeq, srcDigest); the digest must name the bytes the

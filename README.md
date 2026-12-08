@@ -10,11 +10,12 @@ https://ayode.institute
 
 Klipspringer is a Linux execution layer above [Blesbok](https://github.com/ayode-institute/blesbok).
 It launches an owned OpenCode server and Blesbok gateway, supplies a verified
-instruction snapshot, and collects execution evidence into an ordinary raw tree
-and a parallel [Sassaby](https://github.com/ayode-institute/sassaby) store.
+instruction snapshot, and collects execution evidence into an ordinary raw tree.
 Blesbok remains independent: Klipspringer uses its CLI, HTTP and storage contracts
-without changing it. This project is public MIT software; private agents.json,
-provider credentials and instruction repositories belong outside this project.
+without changing it. The issue leaf is used for `@session` identity through
+Blesbok's agent log; Klipspringer no longer publishes a capture projection into
+Sassaby. This project is public MIT software; private agents.json, provider
+credentials and instruction repositories belong outside this project.
 
 ![A klipspringer standing on a rock outcrop in Serengeti National Park](https://upload.wikimedia.org/wikipedia/commons/thumb/9/9a/Maasai_klipspringer_%28Oreotragus_oreotragus_schillingsi%29_male_Serengeti.jpg/960px-Maasai_klipspringer_%28Oreotragus_oreotragus_schillingsi%29_male_Serengeti.jpg)
 
@@ -25,8 +26,8 @@ than silently using an incompatible plugin/API. The supervisor and collector are
 plugin is JavaScript; both plugin assets are embedded in the selected Go binary.
 The structured review engine is not part of this module: a repository adapter
 supplies its own. This module supplies the runtime and the generic mechanisms
-that engine consumes — the raw journal, its redaction and the
-checked Sassaby publication mount.
+that engine consumes — the raw journal, its redaction, local supervision and
+telemetry, and the `@session` identity written through Blesbok.
 
 ## Contents
 
@@ -36,7 +37,7 @@ checked Sassaby publication mount.
 - [Architecture and process ownership](#architecture-and-process-ownership)
 - [Instructions and effective model inputs](#instructions-and-effective-model-inputs)
 - [Capture surfaces](#capture-surfaces)
-- [Raw and Sassaby layout](#raw-and-sassaby-layout)
+- [Storage layout](#storage-layout)
 - [Correlation and reconstruction](#correlation-and-reconstruction)
 - [Recovery and visible failures](#recovery-and-visible-failures)
 - [Secret policy and reconstruction limits](#secret-policy-and-reconstruction-limits)
@@ -112,6 +113,7 @@ klipspringer run \
   --instructions /path/to/private/instructions/manifest.json \
   --report /path/to/private/report.json \
   --state-root "$HOME/.local/state/klipspringer" \
+  --storage-root "$HOME/eland" \
   --sassaby-root "$HOME/.local/state/klipspringer/sassaby" \
   --cwd /path/to/workspace \
   --registry-leaf "$HOME/.local/state/klipspringer/sassaby/project/00/00/00/42/project-00000042" \
@@ -144,6 +146,7 @@ For example:
     "instructions": "/private/instructions/manifest.json",
     "report": "/private/report.json",
     "state-root": "/private/runtime",
+    "storage-root": "/home/user/eland",
     "sassaby-root": "/private/sassaby",
     "cwd": "/workspace/project",
     "registry-leaf": "/private/sassaby/project/00/00/00/42/project-00000042",
@@ -164,8 +167,8 @@ once before startup; operational copies use those frozen bytes. Relative source
 roots in the manifest are resolved against its original location.
 
 The run stores one sanitized `configuration.json` alongside its raw journal.
-Sassaby receives a compact `configuration.accepted` reference, never the document
-body. Publication and reference verification must succeed before readiness.
+The accepted reference names the raw journal event, never the document body.
+Journal commitment and reference verification must succeed before readiness.
 The readiness field `configuration` contains the immutable reference; save that
 field as a JSON file and use `klipspringer read-configuration --reference FILE`
 to read it while the producer is active or after it stops. The reader checks run
@@ -197,12 +200,15 @@ Additional options:
 | `--permissions PATH` | External JSON array of OpenCode permission rules for the selected agent |
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
-| `--registry-leaf PATH` | Absolute issue leaf receiving the per-agent rows; required for every run |
+| `--registry-leaf PATH` | Absolute issue leaf carrying the `@session` identity; required for every run |
 | `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required with `--registry-leaf` and checked against the leaf |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
+| `--storage-root PATH` | Storage-v2 root (the fleet uses `~/eland`); enabling it moves supervision and tool telemetry out of Sassaby |
+| `--state-dir PATH` | Explicit supervision directory; defaults to `<storage-root>/<project>/<issue>/state` |
+| `--log-dir PATH` | Explicit tool telemetry directory; defaults to `<storage-root>/<project>/<issue>/logs/<run-id>/telemetry` |
 | `--ready-file PATH` | The readiness document this run publishes; in agent-log mode its absolute path is recorded as `readyFile` on the `@session` ready row so an external supervisor can steer the instance |
 | `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
-| `--live-links` | Verify and create an owned Sassaby live alias; disabled by default |
+| `--live-links` | Create an owned local live symlink under `<state-root>/live/`; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
 
 Normal catalog validation remains Blesbok's responsibility. Never use the offline
@@ -248,7 +254,7 @@ Klipspringer supervisor / collector
   │                            └── Klipspringer server plugin
   │                                 └── acknowledged events → collector
   ├── periodic API reconciliation / volatile SSE capture
-  └── raw journal → checked Sassaby projection
+  └── raw journal → local supervision / tool telemetry; @session via Blesbok
 ```
 
 OpenCode and Blesbok each get a new owned process group. A small guardian watches
@@ -398,45 +404,52 @@ file descriptors are checked against approved roots. These roots authorize reads
 keep them narrow. File references can point to files changed concurrently, so
 hashes describe the captured bytes, not a filesystem snapshot transaction.
 
-Every run supplies `--registry-leaf`, `--issue-ref` and `--step`; two per-agent
-collections Klipspringer owns are appended through Sassaby's `[_count]` selector
-into that issue leaf, one file per collection. Every row carries `v`, `ts`, the
-canonical `issue`, the writer's `run` and `host`, and the instance's `step`,
-`instance` and `agent`:
+Every run supplies `--registry-leaf`, `--issue-ref` and `--step`. With
+`--storage-root`, Klipspringer writes its own per-agent records locally and never
+appends them to the Sassaby leaf:
 
-- `<leaf>/@tools` — one row per tool-call phase (`start | input | end`). A row
-  projected from the journal cites `srcSeq` and the digest of the journaled
-  payload; an in-flight `input` row cites neither, because it projects no
-  journal row. In-flight rows are sampled every 10 s by the supervisor and take
-  the growth of the open call from Blesbok's `@liveness` record in the same
-  leaf — the event stream publishes nothing while an input is being generated.
-  Input and output bodies are never copied: sizes, digests, status and the
-  tool's own one-line description are all a row may carry.
-- `<leaf>/@supervision` — the supervisor's own process-table view of the agent
-  process, every 10 s, plus a closing row written after the instance tree has
-  been stopped so the last row states the end rather than racing it.
+- `<state-dir>/supervision.json` — the supervisor's process-table view of the
+  agent process, written every 10 s and atomically replaced, plus a closing
+  snapshot written after the instance tree has been stopped so the last value
+  states the end rather than racing it. The shape is the former `@supervision`
+  row (`v`, `ts`, `issue`, `run`, `host`, `step`, `instance`, `agent`, `pid`,
+  `alive`, `rssBytes`, `cpuTicks`, `lastJournalSeq`, `lastJournalAgeMs`,
+  `openFiles`).
+- `<log-dir>/tools.jsonl` — one append-only JSON row per tool-call phase
+  (`start | input | end`). A row projected from the journal cites `srcSeq` and
+  the digest of the journaled payload; an in-flight `input` row cites neither,
+  because it projects no journal row. In-flight rows are sampled every 10 s by
+  the supervisor and take the growth of the open call from Blesbok's
+  `state/liveness.json` — the event stream publishes nothing while an input is
+  being generated. Input and output bodies are never copied: sizes, digests,
+  status and the tool's own one-line description are all a row may carry.
+
+`--state-dir` and `--log-dir` override the derived issue paths; when absent,
+the defaults are `<storage-root>/<project>/<issue>/state` and
+`<storage-root>/<project>/<issue>/logs/<run-id>/telemetry`. Klipspringer passes the
+same flags to Blesbok. When no storage flag is supplied, the legacy behavior is
+preserved for old runs and tests: the two records are appended to
+`<leaf>/@tools` and `<leaf>/@supervision`. Give new launches the storage flags;
+without them, the legacy leaf path remains available for old runs and tests.
 
 The `@session` ready row records the absolute `readyFile` the launcher supplied,
 so a supervisor that knows only the Sassaby mount can find the instance's control
 handle through `_live/<key>` → leaf → `@session`. The leaf is an argument, never
 derived here: a run that is not told where to write is refused, because an
-instance serves one issue. The leaf is a Sassaby
-leaf, and both the append and the read are Sassaby operations: a reader opens
-`@<collection>[_last]` and decodes the first JSON value. Sassaby appends the
-collection's `_metadata` version record to that view; it is a trailer, not a
-row. When `--step` is supplied, Klipspringer enables Blesbok's agent log on that
-leaf and starts the gateway **closed**: no request is served until the guardian
-reports the OpenCode process identity and Klipspringer declares it (pid, start
+instance serves one issue. The `@session` append remains Blesbok's, including its
+`_live` claim. When `--step` is supplied, Klipspringer enables Blesbok's agent
+log on that leaf and starts the gateway **closed**: no request is served until
+the guardian reports the OpenCode process identity and Klipspringer declares it
+(pid, start
 ticks, boot id) with a control credential OpenCode does not hold. A leaf without
 a step refuses the launch, because the step is part of the identity Blesbok
 requires at initialization.
 
-## Raw and Sassaby layout
+## Storage layout
 
-The established directory hierarchy is preserved. Klipspringer and Blesbok keep
-separate runs identified by their own process IDs; the `blesbok.run` event links
-them. Date and time come from one UTC instant; `HHMMSSsffffffZ` avoids Sassaby's
-field-reference syntax.
+Klipspringer and Blesbok keep separate runs identified by their own process IDs;
+the `blesbok.run` event links them. Date and time come from one UTC instant;
+`HHMMSSsffffffZ` avoids Sassaby's field-reference syntax.
 
 ```text
 <state-root>/
@@ -449,41 +462,42 @@ field-reference syntax.
     instructions/files/<source-id>/<original-path>
     journal/s000000000000.jsonl           append-only, 64 records / 4 MiB
     payload/s000000000000.bin             append-only, 4 MiB
-    projection-failed.json               only while repair is needed
-  sassaby/<same-run>/registry-v2/s00000000000000000001/@events
-  sassaby/live/<host>/<pid>-<role>        optional owned symlink
-  sassabystore/                          Sassaby-managed backing tree
+  live/<host>/<pid>-<role>               optional owned local symlink
+
+<storage-root>/<project>/<issue>/
+  state/supervision.json                 Klipspringer's atomic snapshot
+  state/liveness.json                    Blesbok's atomic snapshot
+  logs/<run-id>/telemetry/tools.jsonl       Klipspringer tool telemetry
+  logs/<run-id>/telemetry/...               Blesbok provider/summary telemetry
+  logs/<run-id>/...                         run console and raw inputs
+  plans/<run-id>/ evidence/<run-id>/           planner and evidence products
 ```
 
 New Go runs declare `rawFormatVersion: 3` and `registrySchemaVersion: 1` in their
-manifest. Raw events contain version, runId, role, sequence, eventId, kind,
-timestamp, fingerprint and digest, with either inline structured data or a raw
-payload reference. Structured data over 8 KiB uses a payload reference. Each
-payload descriptor contains length, SHA-256 and ordered ranges with file, offset,
-length and SHA-256. Read exact ranges and verify both range and combined hashes;
-never concatenate entire shared payload files. Empty payloads use no ranges.
-Numbers and arbitrary JSON object keys retain their values. Redaction precedes
-encoding; serialized structured data is not passed through opaque redaction again.
+manifest. The former `registryProjectionVersion` marker is no longer written;
+legacy manifests that carry it remain readable. Raw events contain version, runId,
+role, sequence, eventId, kind, timestamp, fingerprint and digest, with either
+inline structured data or a raw payload reference. Structured data over 8 KiB
+uses a payload reference. Each payload descriptor contains length, SHA-256 and
+ordered ranges with file, offset, length and SHA-256. Read exact ranges and verify
+both range and combined hashes; never concatenate entire shared payload files.
+Empty payloads use no ranges. Numbers and arbitrary JSON object keys retain their
+values. Redaction precedes encoding; serialized structured data is not passed
+through opaque redaction again.
 
-Sassaby holds compact records in this repository's own version-1 record format:
-an envelope of kind, recordId, eventId, streamId, sequence, timestamp and a
-digest, with a capture-event payload. A capture-event references the absolute raw
-journal pathname, offset, length and SHA-256 through its artifact descriptor. It
-contains no copied transcript or base64 log body. The live alias points within
-Sassaby to the historical run.
-Use sequence for ordering; persistence timestamps and source observations remain
-distinct. A raw record and all payload extents are fsynced before publication.
-Publication uses the mounted `@events[_count]` selector, then verifies the resulting
-row before acknowledging it. Each collection stays bounded at 64 rows / 4 MiB.
-A duplicate retries missing publication and refuses conflicting content.
+Sassaby no longer receives a capture-event projection. There is no `registry-v2/`
+tree, no `@tools`, no `@supervision` and no `projection-v1/` in the registry; the
+raw journal is authoritative and is never copied into a registry row. The issue
+leaf still carries Blesbok's `@session` identity and `_live` claim. Use sequence
+for ordering; persistence timestamps and source observations remain distinct. A
+raw record and all payload extents are fsynced before the event is acknowledged.
 
-Replay validates the entire raw history, attachment ranges and snapshot lineage
-before publishing. It repairs missing projections idempotently and refuses torn,
-changed, missing or redirected data. Reopen resumes the last bounded segment
-instead of creating one file per event. Go opens only format-3 runs. Historical
-formats are left untouched; no migration, historical hash reinterpretation or
-backward-compatible replay is included. Use the owning retained runtime for an
-older run.
+Replay validates the entire raw history, attachment ranges and snapshot lineage.
+It refuses torn, changed, missing or redirected data. Reopen resumes the last
+bounded segment instead of creating one file per event. Go opens only format-3
+runs. Historical formats are left untouched; no migration, historical hash
+reinterpretation or backward-compatible replay is included. Use the owning
+retained runtime for an older run.
 
 API snapshots use format-3 full checkpoints or hash-bound structural deltas.
 Checkpoints contain path, sha256 and body; deltas contain path, baseSHA256, sha256
@@ -495,10 +509,8 @@ compact JSON for hashing. At most 1,024 operations are admitted; large changes o
 accumulated deltas use a new full checkpoint. Restore requires the exact preceding
 snapshot. Missing predecessors, wrong hashes and stale snapshot writers refuse.
 
-Actual Sassaby mount identity and pinned directory descriptors are checked on
-publication. Detachment cannot fall through into an ordinary backing directory.
-Never write Sassaby's private backing tree while mounted. The optional live alias
-is verified on creation and removed only if its exact owned target still matches.
+The optional live alias is a local symlink under `<state-root>/live/`; it is
+verified on creation and removed only if its exact owned target still matches.
 Crashed-run aliases may remain; verify host, PID, start ticks and boot ID before
 cleanup. Blesbok keeps ownership of its own storage format and replayer.
 
@@ -530,32 +542,32 @@ Repeated IDs/content return the original sequence; ID reuse with different conte
 is rejected. The journal reconstructs deduplication and shell cursors on reopening.
 An exclusive advisory lock prevents two collectors or replay from writing one run.
 
-Raw write/redaction failures stop acceptance and cause supervisor shutdown.
-Sassaby failures leave the raw event durable, print an error, create a failure
-marker and cause a nonzero final exit. The marker includes the error type and,
-for invalid JSON, the parse position, line and column; it omits exception text
-that could expose captured data. Acknowledgement means raw durability, not
-that the projection succeeded. API polling failures and live-event disconnections
-produce explicit gap records. Idle event streams stay connected; only connection
-and response-header setup have a short timeout. Shutdown interrupts the owned
-stream socket before joining the collector. Later complete API snapshots can recover persisted
-state, but not every lost streaming delta. A plugin cannot continue normally after
-its bounded acknowledgement retries fail. A process killed between an external
-action and its result hook can leave an unmatched tool call.
+Raw write/redaction failures stop acceptance and cause supervisor shutdown. A
+registry or mount failure no longer gates capture acknowledgement: the raw event
+is durable, and Klipspringer writes no projection row. API polling failures and
+live-event disconnections produce explicit gap records. Idle event streams stay
+connected; only connection and response-header setup have a short timeout.
+Shutdown interrupts the owned stream socket before joining the collector. Later
+complete API snapshots can recover persisted state, but not every lost streaming
+delta. A plugin cannot continue normally after its bounded acknowledgement retries
+fail. A process killed between an external action and its result hook can leave an
+unmatched tool call.
 
-After the run stops, rebuild Klipspringer's projection:
+After the run stops, validate Klipspringer's raw journal and let Blesbok replay its
+own records:
 
 ```sh
 klipspringer replay --run-dir "$root/raw/<klipspringer-run>" --sassaby-root "$root/sassaby"
 blesbok replay --run-dir "$root/raw/<blesbok-run>" --sassaby-root "$root/sassaby"
 ```
 
-Each replayer owns its journal format. Replay validates sequence/identity and
-large-payload hashes, repairs checked structured collections, and can be repeated without
-adding duplicates. Corruption is an error; no automatic tail truncation is done.
-Unpublished atomic-write temporary remnants are unpublished files, not acknowledged events.
-Keep them for forensic inspection after a crash. Keep raw data and the Sassaby
-backing source in backups. There is no automatic retention/deletion policy.
+Each replayer owns its journal format. Klipspringer replay validates sequence,
+identity, configuration, attachment and large-payload hashes and can be repeated
+without writing anything. Corruption is an error; no automatic tail truncation is
+done. Unpublished atomic-write temporary remnants are unpublished files, not
+acknowledged events. Keep them for forensic inspection after a crash. Keep raw
+data and the Sassaby backing source in backups. There is no automatic
+retention/deletion policy.
 
 `collect --run-dir ... --sassaby-root ... --opencode-url ... --port ...` reopens an
 inactive run and reconciles a **surviving** server. Supply `KLIP_COLLECTOR_TOKEN`,
@@ -599,7 +611,8 @@ or prompt writes are never repeated. The artifact remains available when a later
 step fails. `execution.turnRetries` links these artifacts and records admissions
 and outcomes; all observed calls still contribute their reported usage once,
 even if retry admission or waiting fails.
-Sassaby continues to hold record rows and references, not these payloads.
+The raw journal holds records and references, not these payload bodies; local
+telemetry carries sizes and digests, never the body.
 
 At most two coordinator retries are admitted, with cancellable one- and two-second
 backoffs under the existing invocation context. They retain the original step
@@ -618,7 +631,8 @@ after worker loss remain separate work.
 
 “Raw” means captured evidence **after redaction**. Recognized credential fields,
 authorization/cookie headers, private-key blocks, known provider/environment secret
-values and common encoded spellings are removed before raw/projected writes.
+values and common encoded spellings are removed before raw and local records are
+written.
 Additional secret values must be named with `--redact-env`; avoid credentials in
 prompts. Source hashes refer to original bytes; stored hashes refer to redacted
 bytes. Binary attachments are preserved after known-byte redaction; arbitrary
@@ -626,7 +640,7 @@ embedded/compressed/encrypted secrets cannot be classified reliably.
 
 This is not a general secret-discovery system. Unknown credentials, unusual
 encodings and secrets split across independent events can escape detection.
-Raw/projected data must remain private. Do not publish archives simply because
+Raw and local records must remain private. Do not publish archives simply because
 redaction ran. OpenCode's operational database and the tools' workspace files are
 outside the sanitized evidence store; the former is isolated on tmpfs.
 
@@ -674,32 +688,23 @@ FUSE tests require `/dev/fuse` and `fusermount3`. No paid model calls are made.
 Go's temporary test directories are cleaned on success; retain test output and
 hash-bound receipts externally when evidence is required.
 
-The longer storage measurement is explicit:
-
-```sh
-KLIP_FUSE_TEST=1 KLIP_STORAGE_MEASURE=1 \
-SASSABY=/absolute/path/to/sassaby \
-go test -count=1 -timeout=12m -run TestMountedTenThousandStorageMeasurement -v ./internal/publication
-```
-
 See VALIDATION.md and the baseline-to-Go test map for measured results and limits.
 The root module and the consuming review engine remain separate modules and
 require separate checks. Never use a user's live mount for destructive outage/corruption tests.
 
 ## Status and versioning
 
-`v0.x`, pre-release: the adapter, the raw journal and the publication mount work,
-and the contract they implement is versioned (each run's manifest records
-`rawFormatVersion`, `registrySchemaVersion` and `registryProjectionVersion`). No
-compatibility promise is published yet; a breaking change may land in a minor
-release, and its commit message says so.
+`v0.x`, pre-release: the adapter and the raw journal work, and the contract they
+implement is versioned (each run's manifest records `rawFormatVersion` and
+`registrySchemaVersion`; the old `registryProjectionVersion` marker is read but no
+longer written). No compatibility promise is published yet; a breaking change may
+land in a minor release, and its commit message says so.
 
 The importable packages are the ones outside `internal/`, and each documents every
 exported identifier on pkg.go.dev:
 
 - [journal](https://pkg.go.dev/github.com/ayode-institute/klipspringer/journal)
 - [owned](https://pkg.go.dev/github.com/ayode-institute/klipspringer/owned)
-- [publication](https://pkg.go.dev/github.com/ayode-institute/klipspringer/publication)
 - [rawjson](https://pkg.go.dev/github.com/ayode-institute/klipspringer/rawjson)
 - [envpolicy](https://pkg.go.dev/github.com/ayode-institute/klipspringer/envpolicy)
 
@@ -720,7 +725,9 @@ installers distribute their own licenses. Preserve those notices when packaging.
 launcher starts OpenCode. Supply `--state-root`, `--sassaby-root`, `--role`,
 `--gateway-ready-file`, `--instruction-snapshot`, `--ready-file`,
 `--opencode-ready-file`, `--parent-pid`, `--registry-leaf` and `--step`
-and approved `--capture-root` paths. A trusted coordinator also supplies
+and approved `--capture-root` paths. Add `--storage-root` to write supervision
+and tool telemetry locally; `--state-dir` and `--log-dir` override the derived
+directories. A trusted coordinator also supplies
 `--runtime-directory` naming its private runtime root. `--capture-inputs` accepts a trusted JSON
 list of exact canonical input files, allowing external patches and validation
 artifacts without granting their parent directories. The coordinator generates
@@ -730,12 +737,13 @@ authorized pathname. Later versions of that file remain capturable; a replacemen
 symlink cannot authorize another path. The collector token and native password
 arrive through `KLIP_COLLECTOR_TOKEN` and `KLIP_OPENCODE_PASSWORD`.
 
-The leaf and step are the address of the external agent's `@tools` and
-`@supervision` rows; the leaf's `@session` ready row supplies the agent, instance
-and canonical issue. Capture and collect refuse a launch without them. The external gateway
-owns `@liveness`/`@session`; the capture process adds the tool lifecycle and the
-process-table observation, and a `collect` restart resumes the open tool call
-rather than writing a second start.
+The leaf and step address the external agent's `@session` identity; the leaf's
+ready row supplies the agent, instance and canonical issue. Capture and collect
+refuse a launch without them. With `--storage-root`, the capture process writes
+tool lifecycle and process-table telemetry to its local state/log directories;
+without it, the legacy `@tools`/`@supervision` collections are still appended for
+old runs. A `collect` restart resumes the open tool call rather than writing a
+second start.
 
 The collector verifies and copies the instance-owned instruction snapshot, publishes its
 loopback endpoint, ordered instruction text and embedded `pluginURL` in the private
@@ -777,9 +785,9 @@ klipspringer prepare-coordinator \
 Preparation creates another run under
 `raw/<host>/<date>/<time>-<pid>-<role>/`. `coordinator.json` records the canonical
 target and snapshot hash. `instructions/manifest.json` and its exact `files/`
-inventory remain authoritative on disk. Journal records use the existing parallel
-Sassaby projection. State must be outside the target directory. Projection failure
-withholds readiness and preserves raw evidence for repair.
+inventory remain authoritative on disk. The raw journal is the only record; no
+Sassaby projection is written. State must be outside the target directory.
+Preparation failure withholds readiness and preserves raw evidence for repair.
 
 The adapter passes the receipt's `instructionManifest` and `targetDirectory` to
 `coordinator.LoadInstance` once at startup. The instance retains identity and hash
@@ -989,9 +997,9 @@ Only actually returned original content contributes evidence. Complete lines and
 partial long-line observations are recorded separately. A partial observation
 is source-verified but never counts as complete-line coverage. Final validation
 rechecks source hashes, observed ranges and the candidate Git blob; every normal
-adequacy, verdict and posting gate still applies. Capture publishes compact read
-or discovery metadata before releasing a successful response. Publication failure
-refuses the tool result rather than hiding a publication gap.
+adequacy, verdict and posting gate still applies. Capture commits compact read
+or discovery metadata to the raw journal before releasing a successful response.
+A journal write failure refuses the tool result rather than hiding a capture gap.
 
 Old capture formats are left untouched. Existing legacy bundle decoding helpers
 remain for their prior formats, but new managed reviews do not select them.
@@ -1056,23 +1064,16 @@ proxy endpoint. Invocation identity is separate from the re-derived source
 policy. With RegistryFactory configured, the coordinator publishes authoritative
 review/segment lifecycle records. Checkpoint adoption remains pending.
 
-### Coordinator lifecycle publication
+### Coordinator lifecycle records
 
-This repository supplies the checked append helper (`publication`) that a durable
-record stream needs: blocks of at most 64 rows and 4 MiB, checked writes, fsync,
-atomic rename, a caller-supplied codec that names each row's stream and sequence,
-and a readback of the row before it is acknowledged. Capture uses it for its own
-capture-event rows.
-
-The writer of review, segment, checkpoint and findings rows is NOT part of this
-repository. Those rows belong to the consumer that produces them, and it uses
-this helper for the storage discipline rather than this repository carrying a
-schema it does not write. A failed publication leaves the raw event intact and
-blocks further appends on that handle, and a second writer cannot adopt a locked
-stream. Typed metadata containing a known secret or a recognized credential
+Coordinator journals use the same raw format as capture. A journal append is
+fsynced and decoded before it is acknowledged; a second writer cannot adopt a
+locked stream. Typed metadata containing a known secret or a recognized credential
 pattern is refused before persistence; callers must supply already redacted
 metadata without changing identity fields. Full model payloads belong in the
-component-owned capture logs, referenced by pathname and committed extent.
+component-owned capture logs, referenced by pathname and committed extent. There
+is no registry projection: a consumer reads the raw journal and the consumer-owned
+local files.
 
 ### Capture selection and reference host identity
 
@@ -1082,7 +1083,8 @@ selector. An absent selector refuses before native startup. Any nonempty legacy
 the consuming adapter and binary pin together. Unbound library use without an
 immutable instance remains outside this managed-capture contract.
 
-Raw and Sassaby directories retain the existing hostname/date/run hierarchy.
+Raw run directories retain the existing hostname/date/run hierarchy. Storage-v2
+state and telemetry live under `<storage-root>/<project>/<issue>/`.
 Reference `host` is an opaque SHA-256 identity derived from the local
 `/etc/machine-id`; the machine-id itself is never persisted. The run record
 separately names `host` for directory provenance and `hostId` for verification.
@@ -1102,27 +1104,27 @@ There is no joined historical query in this build. The snapshot reader and the
 module they were built on: they read a format nobody writes any more, and a
 command with no producer is a maintenance surface with no user.
 
-The capture rows this repository publishes are read directly by walking a run's
-`registry-v2/<shard>/@events` collection and decoding each row with
-`internal/record`. Assembling a join across producers is the consumer's job,
-because only the consumer knows what each producer's rows mean.
+The raw journal is read directly from the run directory. There is no registry-v2
+shard to walk and no capture row to decode. Assembling a join across producers is
+the consumer's job, because only the consumer knows what each producer's records
+mean.
 
 ### Coordinator lifecycle registry
 
 The coordinator library's trusted startup `Options.RegistryFactory` provisions a
-per-invocation shared-registry writer. `MountedRegistryFactory` freezes deployment
-identity and uses an existing private raw root parallel to a verified Sassaby
-mount. Each request gets its own journal, review ID and initial segment. Task/MCP
-arguments cannot replace the factory. Backend launchers must explicitly configure
-it; an unconfigured library invocation retains its previous behavior.
+per-invocation journal writer. Each request gets its own journal, review ID and
+initial segment. Task/MCP arguments cannot replace the factory. Backend launchers
+must explicitly configure it; an unconfigured library invocation retains its
+previous behavior.
 
 Actual execution publishes the review and segment before invoking the adapter.
 The coordinator derives the source/evidence digests, requested commit/base facts,
 working directory and instruction binding; deployment owner/reviewer/runtime facts
 come from the trusted factory. A completed result is copied to an exclusive,
 fsynced `registry-validated-result.json` before terminal records reference it.
-Publication failure preserves those tamper-evident bytes, returns an incomplete result
-and withholds a completed delivery. This does not constitute GitHub posting.
+A journal commit failure preserves those tamper-evident bytes, returns an
+incomplete result and withholds a completed delivery. This does not constitute
+GitHub posting.
 
 Registry-backed execution requires a fixed instruction instance. An unbound
 library call records unknown instruction/configuration bindings and refuses before
@@ -1136,8 +1138,7 @@ Source and evidence hashes are checked again before completion. Changed or missi
 inputs refuse the verdict and publish an incomplete terminal when the journal is
 healthy. This is a before/after integrity check, not a filesystem immutability
 guarantee. Local result-copy failures likewise attempt an incomplete terminal;
-uncertain registry publication remains sticky and may leave a visible transition
-gap for later recovery. Registry decisions map `request_changes` to
+an uncertain journal commit remains visible for later recovery. Registry decisions map `request_changes` to
 `request-changes`, and `informational`/`unsure` to non-approving `comment`.
 
 
@@ -1149,9 +1150,9 @@ work; these hooks alone do not make an old run resumable.
 
 The focused real-mount integration test is enabled by `SASSABY_TEST_BINARY`. It
 joins two coordinator invocations through one Blesbok gateway and fallback
-attempts, using actual journals/projections and synthetic loopback providers with
+attempts, using actual journals and synthetic loopback providers with
 fixture verdicts. It does not claim native model-review acceptance.
 
-Coordinator registry references retain the shared opaque host identity. Raw and
-projected run directories keep the existing local hostname/date/run layout;
-reference identity is never used as a directory-name replacement.
+Coordinator registry references retain the shared opaque host identity. Raw run
+directories keep the existing local hostname/date/run layout; reference identity
+is never used as a directory-name replacement.
