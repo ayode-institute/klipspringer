@@ -62,6 +62,7 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			// the baseline records the parser it captured.
 			delete(result, "tmpdir_root")
 			delete(result, "child_environment")
+			delete(result, "project_directory")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {

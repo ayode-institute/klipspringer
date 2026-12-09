@@ -72,6 +72,7 @@ var specs = map[string][]Spec{
 		{Name: "state-root", Key: "state_root", Kind: "string", Required: true, Default: nil, Choices: nil},
 		{Name: "sassaby-root", Key: "sassaby_root", Kind: "string", Required: true, Default: nil, Choices: nil},
 		{Name: "cwd", Key: "cwd", Kind: "string", Required: false, Default: "$CWD", Choices: nil},
+		{Name: "project-directory", Key: "project_directory", Kind: "string", Required: false, Default: "", Choices: nil},
 		{Name: "tmpdir", Key: "tmpdir", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "tmpdir-root", Key: "tmpdir_root", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "child-environment", Key: "child_environment", Kind: "append", Required: false, Default: []string{}, Choices: nil},
@@ -100,6 +101,10 @@ var specs = map[string][]Spec{
 		{Name: "duration", Key: "duration", Kind: "float", Required: false, Default: 0, Choices: nil},
 		{Name: "offline-test", Key: "offline_test", Kind: "bool", Required: false, Default: false, Choices: nil},
 		{Name: "live-links", Key: "live_links", Kind: "bool", Required: false, Default: false, Choices: nil},
+	},
+	"env": {
+		{Name: "run-config", Key: "run_config", Kind: "string", Required: true, Default: nil, Choices: nil},
+		{Name: "json", Key: "json", Kind: "bool", Required: false, Default: false, Choices: nil},
 	},
 	"prepare-coordinator": {
 		{Name: "instruction-snapshot", Key: "instruction_snapshot", Kind: "string", Required: true, Default: nil, Choices: nil},

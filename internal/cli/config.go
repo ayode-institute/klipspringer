@@ -62,6 +62,12 @@ func RunConfiguration(path, cwd string) (Args, error) {
 	sort.Strings(names)
 	argv := []string{"run"}
 	for _, name := range names {
+		// The project directory's standard name is the JSON field
+		// projectDirectory; the CLI flag remains --project-directory. cwd is
+		// the deprecated key an older envelope carries.
+		if name == "projectDirectory" {
+			name = "project-directory"
+		}
 		field, ok := fields[name]
 		if !ok || name == "run-config" {
 			return nil, ErrArguments
@@ -106,7 +112,7 @@ func RunConfiguration(path, cwd string) (Args, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range []string{"config", "instructions", "report", "mcp_config", "permissions", "prompt_file", "registry_leaf", "cwd", "state_root", "sassaby_root", "tmpdir", "ready_file", "storage_root", "state_dir", "log_dir"} {
+	for _, key := range []string{"config", "instructions", "report", "mcp_config", "permissions", "prompt_file", "registry_leaf", "cwd", "project_directory", "state_root", "sassaby_root", "tmpdir", "ready_file", "storage_root", "state_dir", "log_dir"} {
 		if path := args.String(key); path != "" && !filepath.IsAbs(path) {
 			return nil, ErrArguments
 		}

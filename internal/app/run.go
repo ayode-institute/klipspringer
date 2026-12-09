@@ -210,7 +210,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if agentLogErr := agentLogAddress(leaf, issueRef, step); agentLogErr != nil {
 		return agentLogErr
 	}
-	workspace, e := absolute(a.String("cwd"))
+	workspace, e := absolute(projectDirectory(a))
 	if e != nil {
 		return e
 	}
@@ -432,7 +432,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	home, _ := os.UserHomeDir()
 	if e = applyChildEnvironment(nativeEnv, childEntries, map[string]string{
 		"home":             home,
-		"projectDirectory": a.String("cwd"),
+		"projectDirectory": projectDirectory(a),
 		"scratchDirectory": scratch,
 	}); e != nil {
 		return e
@@ -1020,4 +1020,13 @@ loop:
 	}
 	_, e = run.Store.Emit("run.completed", map[string]any{"sessionID": sid}, "run.completed")
 	return e
+}
+
+// projectDirectory is the issue's project directory. project-directory is the
+// standard option; cwd is the deprecated key an older envelope carries.
+func projectDirectory(args cli.Args) string {
+	if value := args.String("project_directory"); value != "" {
+		return value
+	}
+	return args.String("cwd")
 }
