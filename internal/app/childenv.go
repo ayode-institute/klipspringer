@@ -98,22 +98,27 @@ func refuseChildName(name string) error {
 
 // applyChildEnvironment applies the declarations in order to the child
 // environment map. A later entry for the same name wins over the earlier one.
-func applyChildEnvironment(env map[string]string, entries []childEnvironmentEntry) error {
+// Tokens are expanded from the launch's own values, never from the host shell.
+func applyChildEnvironment(env map[string]string, entries []childEnvironmentEntry, tokens map[string]string) error {
 	for _, entry := range entries {
+		value, err := expandChildTokens(entry.Value, tokens)
+		if err != nil {
+			return err
+		}
 		switch entry.Mode {
 		case "replace":
-			env[entry.Name] = entry.Value
+			env[entry.Name] = value
 		case "prepend":
 			if current := env[entry.Name]; current != "" {
-				env[entry.Name] = entry.Value + ":" + current
+				env[entry.Name] = value + ":" + current
 			} else {
-				env[entry.Name] = entry.Value
+				env[entry.Name] = value
 			}
 		case "append":
 			if current := env[entry.Name]; current != "" {
-				env[entry.Name] = current + ":" + entry.Value
+				env[entry.Name] = current + ":" + value
 			} else {
-				env[entry.Name] = entry.Value
+				env[entry.Name] = value
 			}
 		case "unset":
 			delete(env, entry.Name)
@@ -144,4 +149,27 @@ func environmentRecord(entries []childEnvironmentEntry, env map[string]string) [
 		})
 	}
 	return record
+}
+
+// expandChildTokens resolves the small, closed token vocabulary a declaration
+// may use. Unknown tokens are refused rather than left as literal text: a
+// value that quietly keeps "{{...}}" is a misconfiguration, not a path.
+func expandChildTokens(value string, tokens map[string]string) (string, error) {
+	for {
+		start := strings.Index(value, "{{")
+		if start < 0 {
+			return value, nil
+		}
+		end := strings.Index(value[start+2:], "}}")
+		if end < 0 {
+			return "", fmt.Errorf("%w: unterminated token in %q", ErrChildEnvironment, value)
+		}
+		end += start + 2
+		name := value[start+2 : end]
+		replacement, ok := tokens[name]
+		if !ok {
+			return "", fmt.Errorf("%w: unknown token {{%s}} in %q", ErrChildEnvironment, name, value)
+		}
+		value = value[:start] + replacement + value[end+2:]
+	}
 }

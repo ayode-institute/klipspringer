@@ -72,7 +72,7 @@ func TestApplyChildEnvironmentComposes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := applyChildEnvironment(env, entries); err != nil {
+	if err := applyChildEnvironment(env, entries, nil); err != nil {
 		t.Fatal(err)
 	}
 	if env["PATH"] != "/worktree/bin:/usr/bin:/opt/bin" {
@@ -126,4 +126,32 @@ func TestSweepStaleScratchRemovesDeadOwners(t *testing.T) {
 
 func timeHoursAgo(hours int) time.Time {
 	return time.Now().Add(-time.Duration(hours) * time.Hour)
+}
+
+// The token vocabulary is the launch's own values, not the host shell.
+func TestApplyChildEnvironmentExpandsTokens(t *testing.T) {
+	env := map[string]string{}
+	entries, err := parseChildEnvironment([]string{
+		"GOTMPDIR=replace:{{home}}/.cache/gotmp",
+		"PWD_COPY=replace:{{projectDirectory}}",
+		"TMP=replace:{{scratchDirectory}}/work",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyChildEnvironment(env, entries, map[string]string{
+		"home": "/home/u", "projectDirectory": "/worktree", "scratchDirectory": "/var/tmp/run",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if env["GOTMPDIR"] != "/home/u/.cache/gotmp" || env["PWD_COPY"] != "/worktree" || env["TMP"] != "/var/tmp/run/work" {
+		t.Fatalf("env = %v", env)
+	}
+	bad, err := parseChildEnvironment([]string{"X=replace:{{runDirectory}}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyChildEnvironment(env, bad, map[string]string{"home": "/home/u"}); err == nil {
+		t.Fatal("an unknown token was accepted")
+	}
 }

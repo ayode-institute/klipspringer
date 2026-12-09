@@ -429,7 +429,12 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	if e = applyChildEnvironment(nativeEnv, childEntries); e != nil {
+	home, _ := os.UserHomeDir()
+	if e = applyChildEnvironment(nativeEnv, childEntries, map[string]string{
+		"home":             home,
+		"projectDirectory": a.String("cwd"),
+		"scratchDirectory": scratch,
+	}); e != nil {
 		return e
 	}
 	if _, e = run.Store.Emit("runtime.environment", environmentRecord(childEntries, nativeEnv), "runtime.environment"); e != nil {
