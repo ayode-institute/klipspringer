@@ -6,6 +6,7 @@
 
 // OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 
 export default {
   id: 'klipspringer',
@@ -160,6 +161,43 @@ export default {
           execute: (input, toolContext) => repository('read', input, toolContext),
         });
       }
+
+      // The built-in question tool waits for an interactive operator that does
+      // not exist in a route. Replace it with one that asks the route responder
+      // and returns its answer (or a refusal that ends the step).
+      editor.remove('question');
+      editor.add({
+        name: 'question',
+        options: {codemode: false, permission: 'read'},
+        description: 'Ask the route query responder. It answers from the run record, or refuses and tells you to end the step for disposition.',
+        input: {type: 'object', properties: {questions: {type: 'array', items: {type: 'object', properties: {header: {type: 'string'}, question: {type: 'string'}, options: {type: 'array', items: {type: 'object'}}}, required: ['question'], additionalProperties: true}}}, required: ['questions'], additionalProperties: false},
+        execute: async input => {
+          const stepDir = process.env.KLIP_STEP_DIR || '';
+          const at = new Date().toISOString();
+          try {
+            if (stepDir) writeFileSync(stepDir + '/question.json', JSON.stringify({version: 1, at, step: process.env.KLIP_STEP || '', question: input}, null, 2));
+          } catch (error) {
+            return {content: 'The route responder could not record the question (' + String(error?.message || error) + '). Record the blocker and end the step.', metadata: {decision: 'unavailable'}};
+          }
+          const url = process.env.KLIP_RESPOND_URL;
+          const token = process.env.KLIP_RESPOND_TOKEN;
+          if (!url || !token) {
+            return {content: 'The route responder is not configured. Record the blocker and end the step for disposition.', metadata: {decision: 'unavailable'}};
+          }
+          const timeout = Number(process.env.KLIP_RESPOND_TIMEOUT_MS || '120000');
+          try {
+            const response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'authorization': 'Bearer ' + token}, body: JSON.stringify({step: process.env.KLIP_STEP || '', question: input}), signal: AbortSignal.timeout(timeout)});
+            if (!response.ok) throw new Error('responder HTTP ' + response.status);
+            const data = await response.json();
+            if (data.decision === 'answer' && data.answer) {
+              return {content: data.answer, metadata: {decision: 'answer', artifacts: data.artifacts || []}};
+            }
+            return {content: 'No answer: ' + (data.reason || data.decision || 'escalated') + '. Record the blocker and end the step for disposition.', metadata: {decision: data.decision || 'escalate'}};
+          } catch (error) {
+            return {content: 'The route responder did not answer (' + String(error?.message || error) + '). Record the blocker and end the step; do not re-ask.', metadata: {decision: 'unavailable'}};
+          }
+        },
+      });
 
       for (const tool of editor.list()) {
         editor.update(tool.id, current => {

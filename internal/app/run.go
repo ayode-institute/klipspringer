@@ -728,8 +728,17 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
+	stepDir := filepath.Dir(a.String("prompt_file"))
+	if strings.TrimSpace(a.String("prompt_file")) == "" {
+		stepDir = filepath.Dir(a.String("ready_file"))
+	}
+	runDir := filepath.Dir(stepDir)
+	if filepath.Base(runDir) == "steps" {
+		runDir = filepath.Dir(runDir)
+	}
+	c.SetResponder(responderFor(gatewayAddress, gatewayToken, model, stepDir, runDir))
 	providerID := a.String("provider_id")
-	for k, v := range map[string]string{"KLIP_COLLECTOR_URL": endpoint, collectorTokenEnvironment: collectorToken, "KLIP_GATEWAY_URL": gatewayURL, "KLIP_MODEL": model, "KLIP_PROVIDER_ID": providerID, "MODELROUTER_AUTH_TOKEN": gatewayToken} {
+	for k, v := range map[string]string{"KLIP_COLLECTOR_URL": endpoint, collectorTokenEnvironment: collectorToken, "KLIP_GATEWAY_URL": gatewayURL, "KLIP_MODEL": model, "KLIP_PROVIDER_ID": providerID, "MODELROUTER_AUTH_TOKEN": gatewayToken, "KLIP_RESPOND_URL": endpoint + "/respond", "KLIP_RESPOND_TOKEN": collectorToken, "KLIP_STEP": a.String("step"), "KLIP_STEP_DIR": stepDir, "KLIP_RESPOND_TIMEOUT_MS": "120000"} {
 		nativeEnv[k] = v
 	}
 	nativeEnv["KLIP_ATTRIBUTION_HEADERS"] = attributionHeaderMapping()
