@@ -725,6 +725,17 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	agent := map[string]any{"model": providerID + "/" + model, "system": strings.Join(texts, "\n\n"), "mode": "primary"}
 	config := map[string]any{"default_agent": role, "model": providerID + "/" + model, "providers": map[string]any{providerID: map[string]any{"name": "Blesbok", "env": []string{"MODELROUTER_AUTH_TOKEN"}, "package": "@ai-sdk/openai-compatible", "settings": map[string]any{"baseURL": gatewayURL + "/v1"}, "models": map[string]any{model: map[string]any{"name": role, "limit": map[string]any{"context": window, "output": output}}}}}, "agents": map[string]any{role: agent}, "plugins": []string{installation.URL}, "snapshots": false, "lsp": false, "formatter": false, "websearch": false, "warming": false}
+	// The issue leaf carries Eland's running MCP servers as `@mcp`. Reading it
+	// here, before opencode starts, is what makes the tools part of the session:
+	// an MCP server cannot be added to an agent's turn after it has begun.
+	if leaf := a.String("registry_leaf"); leaf != "" {
+		if servers, registryErr := registryServers(leaf, time.Now()); registryErr == nil && len(servers) > 0 {
+			config["mcp"] = map[string]any{"servers": servers}
+			fmt.Fprintf(os.Stderr, "klipspringer: mcp servers %v\n", registryServerNames(servers))
+		} else if registryErr != nil && !os.IsNotExist(registryErr) {
+			fmt.Fprintf(os.Stderr, "klipspringer: no MCP registry: %v\n", registryErr)
+		}
+	}
 	for key, flag := range map[string]string{"mcp": "mcp_config", "permissions": "permissions"} {
 		if a.String(flag) != "" {
 			path, e := absolute(a.String(flag))
