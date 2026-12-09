@@ -203,6 +203,13 @@ Additional options:
 | `--registry-leaf PATH` | Absolute issue leaf carrying the `@session` identity; required for every run |
 | `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required with `--registry-leaf` and checked against the leaf |
 | `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
+
+The leaf also carries Eland's running MCP tools as its `@mcp` snapshot. At
+launch, Klipspringer reads it and declares every **ready development** server
+under `mcp.servers` in the generated opencode config, so the agent has the
+tools from its first turn. A stale snapshot, a `down` server, a non-HTTP
+transport, or a production entry is ignored; an explicit `--mcp-config` still
+overrides the leaf registry.
 | `--storage-root PATH` | Storage-v2 root (the fleet uses `~/eland`); enabling it moves supervision and tool telemetry out of Sassaby |
 | `--state-dir PATH` | Explicit supervision directory; defaults to `<storage-root>/<project>/<issue>/state` |
 | `--log-dir PATH` | Explicit tool telemetry directory; defaults to `<storage-root>/<project>/<issue>/logs/<run-id>/telemetry` |
