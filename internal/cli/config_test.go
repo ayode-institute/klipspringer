@@ -93,3 +93,20 @@ func TestRunConfigurationCarriesTheRegistryLeafVerbatim(t *testing.T) {
 		t.Fatal("a relative registry leaf was accepted; the writer would resolve it against whatever directory it started in")
 	}
 }
+
+// The envelope's projectDirectory key maps to the --project-directory flag. It
+// was read by the renamed key, which made every envelope carrying it invalid.
+func TestRunConfigurationAcceptsProjectDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run.json")
+	document := `{"version":1,"options":{"config":"/c/projection.json","instructions":"/c/manifest.json","state-root":"/c/state","sassaby-root":"/c/mount","projectDirectory":"/work","ready-file":"/c/ready.json"},"parameters":{}}`
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := RunConfiguration(path, "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args.String("project_directory") != "/work" {
+		t.Fatalf("project_directory = %q", args.String("project_directory"))
+	}
+}
