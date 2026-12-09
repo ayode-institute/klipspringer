@@ -364,8 +364,19 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	working, e := os.MkdirTemp("/dev/shm", "klipspringer-")
+	tmpRoot, e := resolveTmpRoot(a.String("tmpdir_root"))
 	if e != nil {
+		return e
+	}
+	sweepStaleScratch(tmpRoot)
+	if e = diskGuard(tmpRoot); e != nil {
+		return e
+	}
+	working, e := os.MkdirTemp(tmpRoot, scratchPrefix)
+	if e != nil {
+		return e
+	}
+	if e = os.WriteFile(filepath.Join(working, "owner"), []byte(strconv.Itoa(os.Getpid())), 0o600); e != nil {
 		return e
 	}
 	workingDirectory, e := owned.OpenDirectory(working)
@@ -413,6 +424,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}
 	for key, value := range map[string]string{"OPENCODE_DB": filepath.Join(working, "state/opencode.db"), "OPENCODE_PASSWORD": password, "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_FREE_MODELS": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"} {
 		nativeEnv[key] = value
+	}
+	childEntries, e := parseChildEnvironment(a.Strings("child_environment"))
+	if e != nil {
+		return e
+	}
+	home, _ := os.UserHomeDir()
+	if e = applyChildEnvironment(nativeEnv, childEntries, map[string]string{
+		"home":             home,
+		"projectDirectory": a.String("cwd"),
+		"scratchDirectory": scratch,
+	}); e != nil {
+		return e
+	}
+	if _, e = run.Store.Emit("runtime.environment", environmentRecord(childEntries, nativeEnv), "runtime.environment"); e != nil {
+		return e
 	}
 	version, e := command(ctx, nativeEnv, a.String("opencode"), "--version")
 	if e != nil {

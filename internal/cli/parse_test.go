@@ -58,6 +58,10 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			delete(result, "storage_root")
 			delete(result, "state_dir")
 			delete(result, "log_dir")
+			// The scratch root and child environment are new launch options;
+			// the baseline records the parser it captured.
+			delete(result, "tmpdir_root")
+			delete(result, "child_environment")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {
