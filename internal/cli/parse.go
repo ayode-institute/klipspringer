@@ -73,6 +73,8 @@ var specs = map[string][]Spec{
 		{Name: "sassaby-root", Key: "sassaby_root", Kind: "string", Required: true, Default: nil, Choices: nil},
 		{Name: "cwd", Key: "cwd", Kind: "string", Required: false, Default: "$CWD", Choices: nil},
 		{Name: "tmpdir", Key: "tmpdir", Kind: "string", Required: false, Default: nil, Choices: nil},
+		{Name: "tmpdir-root", Key: "tmpdir_root", Kind: "string", Required: false, Default: nil, Choices: nil},
+		{Name: "child-environment", Key: "child_environment", Kind: "append", Required: false, Default: []string{}, Choices: nil},
 		{Name: "opencode", Key: "opencode", Kind: "string", Required: false, Default: "opencode", Choices: nil},
 		{Name: "blesbok", Key: "blesbok", Kind: "string", Required: false, Default: "blesbok", Choices: nil},
 		{Name: "provider-id", Key: "provider_id", Kind: "string", Required: false, Default: "blesbok", Choices: []string{"blesbok", "modelrouter"}},
