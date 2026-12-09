@@ -243,6 +243,24 @@ Options that shape the child environment and its paths:
 
 `child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), loader hooks (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, …) and credential names are refused by name.
 
+## The question tool
+
+A route has no interactive operator, so the built-in `question` tool would wait
+forever. Klipspringer's capture plugin replaces it with one that asks the run's
+**query responder**:
+
+- the plugin writes `question.json` in the step directory and POSTs the question
+  to the run's `/respond` endpoint (the collector, token-authenticated);
+- Klipspringer assembles the step brief, the route, the planning receipt and the
+  evidence beside the step, makes one bounded gateway completion and writes
+  `query.response.json`;
+- the responder answers from that record, or returns `escalate` / `stop`. A
+  refusal is returned to the model as the instruction to record the blocker and
+  end the step; there is no re-ask.
+
+The responder has no tools and no authority: plan approval, scope, risk,
+credentials and design choices are escalated, never answered.
+
 ## Generic controller launch specification (declaration-only)
 
 `internal/launchspec` defines the client-supplied OpenCode launch contract for the

@@ -26,7 +26,13 @@ const context = {location: {directory: '/fixture'}};
 for (const name of ['session', 'tool', 'shell', 'permission', 'aisdk']) {
   context[name] = {hook: async (hook, callback) => { hooks[name + '.' + hook] = callback; }};
 }
-context.tool.transform = async callback => callback({list: () => [tool], update: (_id, callback) => callback(tool)});
+const tools = {fixture: tool};
+context.tool.transform = async callback => callback({
+  list: () => Object.values(tools),
+  update: (id, callback) => callback(tools[id]),
+  remove: id => { delete tools[id]; },
+  add: added => { tools[added.name] = {id: added.name, ...added}; },
+});
 context.agent = {transform: async callback => callback({list: () => [], update() {}})};
 context.provider = {transform: async callback => callback({list: () => [], remove() {}})};
 const cleanup = await plugin.setup(context);
