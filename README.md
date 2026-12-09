@@ -222,6 +222,27 @@ Normal catalog validation remains Blesbok's responsibility. Never use the offlin
 flag to claim live catalog validation. All examples are generic; the integration
 fixture generates its own loopback provider and synthetic credentials.
 
+## Configuration files
+
+Klipspringer has no user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet.
+
+The envelope is closed and versioned:
+
+```json
+{"version": 1, "options": {"...": "..."}, "parameters": {"...": "..."}}
+```
+
+Options that shape the child environment and its paths:
+
+| Option | Meaning |
+|---|---|
+| `cwd` | the issue's project directory; `{{projectDirectory}}` expands to it |
+| `tmpdir` | an exact scratch directory (overrides `tmpdir-root`) |
+| `tmpdir-root` | the filesystem the per-run scratch is created on (default `/dev/shm`) |
+| `child-environment` | repeated `NAME=mode:value` entries |
+
+`child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), loader hooks (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, …) and credential names are refused by name.
+
 ## Generic controller launch specification (declaration-only)
 
 `internal/launchspec` defines the client-supplied OpenCode launch contract for the
