@@ -728,9 +728,11 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	stepDir := filepath.Dir(a.String("prompt_file"))
-	if strings.TrimSpace(a.String("prompt_file")) == "" {
-		stepDir = filepath.Dir(a.String("ready_file"))
+	// ready-file is the step's own output target, never materialized as a
+	// frozen input; prompt-file may be the frozen copy under working/inputs.
+	stepDir := filepath.Dir(a.String("ready_file"))
+	if strings.TrimSpace(a.String("ready_file")) == "" {
+		stepDir = filepath.Dir(a.String("prompt_file"))
 	}
 	runDir := filepath.Dir(stepDir)
 	if filepath.Base(runDir) == "steps" {
