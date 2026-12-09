@@ -64,7 +64,10 @@ func RunConfiguration(path, cwd string) (Args, error) {
 	for _, name := range names {
 		// The project directory's standard name is the JSON field
 		// projectDirectory; the CLI flag remains --project-directory. cwd is
-		// the deprecated key an older envelope carries.
+		// the deprecated key an older envelope carries. The value is read by
+		// the ORIGINAL key: the envelope is keyed projectDirectory, while the
+		// flag spec is named project-directory.
+		original := name
 		if name == "projectDirectory" {
 			name = "project-directory"
 		}
@@ -72,7 +75,7 @@ func RunConfiguration(path, cwd string) (Args, error) {
 		if !ok || name == "run-config" {
 			return nil, ErrArguments
 		}
-		value := options[name]
+		value := options[original]
 		if field.Kind == "bool" {
 			on, ok := value.(bool)
 			if !ok {
