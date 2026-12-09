@@ -74,6 +74,26 @@ func mainCode(argv []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	switch a.String("command") {
+	case "env":
+		runArgs, runErr := cli.RunConfiguration(a.String("run_config"), cwd)
+		if runErr != nil {
+			fmt.Fprintln(os.Stderr, "invalid run configuration")
+			return 2
+		}
+		rows, explainErr := app.Explain(runArgs)
+		if explainErr != nil {
+			fmt.Fprintln(os.Stderr, explainErr)
+			return 1
+		}
+		if a.Bool("json") {
+			encoded, _ := json.MarshalIndent(rows, "", "  ")
+			fmt.Println(string(encoded))
+			return 0
+		}
+		if err := app.RenderEnv(rows, os.Stdout); err != nil {
+			return 1
+		}
+		return 0
 	case "read-configuration":
 		var value map[string]any
 		value, e = configuration.ReadReferenceFile(ctx, a.String("reference"))
