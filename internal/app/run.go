@@ -398,6 +398,13 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	a = operational
 	configPath, manifestPath = frozenPaths["config"], frozenPaths["instructions"]
 	nativeEnv := cleanEnv()
+	// The identities a step acts as are fleet configuration, not route data: the
+	// operator declares them once under the storage root and every step carries
+	// them in its environment, so a precheck reads a fact instead of guessing one
+	// from a commit author.
+	for key, value := range identityEnvironment(a.String("storage_root")) {
+		nativeEnv[key] = value
+	}
 	bindReviewEnvironment(nativeEnv, reviewID, reviewSegmentID)
 	scratch := a.String("tmpdir")
 	if scratch == "" {
