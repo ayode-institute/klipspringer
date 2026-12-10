@@ -16,7 +16,7 @@ import (
 // leaf's live claim. The previous step's gateway holds it until it exits, which
 // is a matter of seconds; a claim still held after this is a live instance, and
 // the step must not start over it.
-const gatewayClaimWait = 30 * time.Second
+const gatewayClaimWait = 15 * time.Second
 
 // gatewayAttempt is one start of the gateway: enough of the process to ask what
 // it wrote to stderr, which is how a refused claim is recognized.
