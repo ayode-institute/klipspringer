@@ -62,45 +62,72 @@ func startWorktreeServers(ctx context.Context, supervisor, declarationPath, proj
 		return nil, fmt.Errorf("decode the MCP declaration: %w", err)
 	}
 	servers := make(map[string]any, len(declaration.Servers))
+	launched := make([]launchedServer, 0, len(declaration.Servers))
 	for _, server := range declaration.Servers {
-		url, err := startWorktreeServer(ctx, supervisor, project, server, store, env, processes)
+		url, pid, commit, err := startWorktreeServer(ctx, supervisor, project, server, store, env, processes)
 		if err != nil {
 			return nil, err
 		}
 		servers[server.Name] = map[string]any{"type": "remote", "url": url}
+		launched = append(launched, launchedServer{Name: server.Name, Path: server.Path, Commit: commit, PID: pid, URL: url})
+	}
+	// The step directory records what it launched, so a reader — Oribi, an
+	// operator, a reviewer — can see which binary served the step and whether it
+	// is doing work, without decoding the run journal.
+	if err := writeLaunched(filepath.Join(filepath.Dir(declarationPath), "mcp.json"), launched); err != nil {
+		return nil, fmt.Errorf("record the launched MCP servers: %w", err)
 	}
 	return servers, nil
+}
+
+// launchedServer is one server a step started: its provenance and the process
+// that serves it.
+type launchedServer struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Commit string `json:"commit"`
+	PID    int    `json:"pid"`
+	URL    string `json:"url"`
+}
+
+// writeLaunched records the step's servers beside its declaration.
+func writeLaunched(path string, servers []launchedServer) error {
+	body, err := json.MarshalIndent(map[string]any{"servers": servers}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(body, '\n'), 0o600)
 }
 
 // startWorktreeServer builds one tool at the worktree's head and starts it on a
 // loopback port. A tool whose path carries uncommitted work is refused: the
 // binary a step runs is the code the candidate committed, which is the only
 // version a review of that tool could mean.
-func startWorktreeServer(ctx context.Context, supervisor, project string, server worktreeServer, store *journal.Store, env []string, processes *[]*process.Process) (string, error) {
+func startWorktreeServer(ctx context.Context, supervisor, project string, server worktreeServer, store *journal.Store, env []string, processes *[]*process.Process) (string, int, string, error) {
 	if strings.TrimSpace(server.Name) == "" {
-		return "", fmt.Errorf("an MCP declaration names no server")
+		return "", 0, "", fmt.Errorf("an MCP declaration names no server")
 	}
 	if strings.TrimSpace(server.Path) == "" || filepath.IsAbs(server.Path) {
-		return "", fmt.Errorf("MCP server %s: path must be relative to the worktree", server.Name)
+		return "", 0, "", fmt.Errorf("MCP server %s: path must be relative to the worktree", server.Name)
 	}
 	if len(server.Build) == 0 {
-		return "", fmt.Errorf("MCP server %s: no build command", server.Name)
+		return "", 0, "", fmt.Errorf("MCP server %s: no build command", server.Name)
 	}
 	binary, head, err := ensureWorktreeBinary(ctx, project, server, env)
 	if err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	dir := filepath.Join(project, server.Path)
 
 	port, err := freeLoopbackPort()
 	if err != nil {
-		return "", fmt.Errorf("MCP server %s: %w", server.Name, err)
+		return "", 0, "", fmt.Errorf("MCP server %s: %w", server.Name, err)
 	}
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	argv := append([]string{binary}, append(append([]string(nil), server.Args...), "--listen", address)...)
 	started, err := process.Start(supervisor, server.Name, argv, env, dir, store)
 	if err != nil {
-		return "", fmt.Errorf("MCP server %s: start: %w", server.Name, err)
+		return "", 0, "", fmt.Errorf("MCP server %s: start: %w", server.Name, err)
 	}
 	*processes = append(*processes, started)
 
@@ -109,14 +136,14 @@ func startWorktreeServer(ctx context.Context, supervisor, project string, server
 		ready = "/"
 	}
 	if err := waitServerReady(ctx, port, ready); err != nil {
-		return "", fmt.Errorf("MCP server %s did not become ready: %w", server.Name, err)
+		return "", 0, "", fmt.Errorf("MCP server %s did not become ready: %w", server.Name, err)
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
 	_, _ = store.Emit("mcp.worktree", map[string]any{
 		"name": server.Name, "path": server.Path, "commit": head, "binary": binary, "url": url,
 	}, "mcp.worktree:"+server.Name)
 	fmt.Fprintf(os.Stderr, "klipspringer: mcp %s from %s@%s on %s\n", server.Name, server.Path, head[:min(8, len(head))], url)
-	return url, nil
+	return url, started.Child().PID, head, nil
 }
 
 // ensureWorktreeBinary returns the tool's binary, building it when the stamped
