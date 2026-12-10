@@ -66,7 +66,7 @@ func TestEnsureWorktreeBinaryBuildsAtHead(t *testing.T) {
 		Name: "tool", Path: "tool",
 		Build: []string{"go", "build", "-o", ".build/tool", "."},
 	}
-	binary, head, err := ensureWorktreeBinary(context.Background(), root, server, os.Environ())
+	binary, head, err := ensureWorktreeBinary(context.Background(), root, server, os.Environ(), "")
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestEnsureWorktreeBinaryRefusesADirtyTool(t *testing.T) {
 		Name: "tool", Path: "tool",
 		Build: []string{"go", "build", "-o", ".build/tool", "."},
 	}
-	_, _, err := ensureWorktreeBinary(context.Background(), root, server, os.Environ())
+	_, _, err := ensureWorktreeBinary(context.Background(), root, server, os.Environ(), "")
 	if err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
 		t.Fatalf("ensure = %v, want a dirty-tree refusal", err)
 	}

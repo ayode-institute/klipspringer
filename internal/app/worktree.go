@@ -64,7 +64,7 @@ func startWorktreeServers(ctx context.Context, supervisor, declarationPath, proj
 	servers := make(map[string]any, len(declaration.Servers))
 	launched := make([]launchedServer, 0, len(declaration.Servers))
 	for _, server := range declaration.Servers {
-		url, pid, commit, err := startWorktreeServer(ctx, supervisor, project, server, store, env, processes)
+		url, pid, commit, err := startWorktreeServer(ctx, supervisor, project, server, store, env, processes, filepath.Dir(declarationPath))
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +103,7 @@ func writeLaunched(path string, servers []launchedServer) error {
 // loopback port. A tool whose path carries uncommitted work is refused: the
 // binary a step runs is the code the candidate committed, which is the only
 // version a review of that tool could mean.
-func startWorktreeServer(ctx context.Context, supervisor, project string, server worktreeServer, store *journal.Store, env []string, processes *[]*process.Process) (string, int, string, error) {
+func startWorktreeServer(ctx context.Context, supervisor, project string, server worktreeServer, store *journal.Store, env []string, processes *[]*process.Process, buildRoot string) (string, int, string, error) {
 	if strings.TrimSpace(server.Name) == "" {
 		return "", 0, "", fmt.Errorf("an MCP declaration names no server")
 	}
@@ -113,7 +113,7 @@ func startWorktreeServer(ctx context.Context, supervisor, project string, server
 	if len(server.Build) == 0 {
 		return "", 0, "", fmt.Errorf("MCP server %s: no build command", server.Name)
 	}
-	binary, head, err := ensureWorktreeBinary(ctx, project, server, env)
+	binary, head, err := ensureWorktreeBinary(ctx, project, server, env, buildRoot)
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -150,7 +150,7 @@ func startWorktreeServer(ctx context.Context, supervisor, project string, server
 // head is not the worktree's. It refuses a tool whose path carries uncommitted
 // work: the binary a step runs is the code the candidate committed, which is the
 // only version a review of that tool could mean.
-func ensureWorktreeBinary(ctx context.Context, project string, server worktreeServer, env []string) (string, string, error) {
+func ensureWorktreeBinary(ctx context.Context, project string, server worktreeServer, env []string, buildRoot string) (string, string, error) {
 	dir := filepath.Join(project, server.Path)
 	if !within(dir, project) {
 		return "", "", fmt.Errorf("MCP server %s: path %q leaves the worktree", server.Name, server.Path)
@@ -171,11 +171,23 @@ func ensureWorktreeBinary(ctx context.Context, project string, server worktreeSe
 		return "", "", fmt.Errorf("MCP server %s: %s has uncommitted changes, and a step runs the tool at HEAD; commit them first", server.Name, server.Path)
 	}
 
-	binary := filepath.Join(dir, ".build", server.Name)
+	// The build output is a development artefact, not part of the project: it is
+	// written under the step's own directory, outside the worktree, so a build
+	// never leaves a file in the tree it was built from. A build command that
+	// names an output is redirected there too; one that does not is run as
+	// configured.
+	binary := filepath.Join(buildRoot, "mcp-build", server.Name, server.Name)
+	if buildRoot == "" {
+		binary = filepath.Join(dir, ".build", server.Name)
+	}
+	if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+		return "", "", fmt.Errorf("MCP server %s: build directory: %w", server.Name, err)
+	}
 	stamp := binary + ".stamp"
 	recorded, _ := os.ReadFile(stamp)
 	if strings.TrimSpace(string(recorded)) != head {
-		if err := buildTool(ctx, dir, server.Build, env); err != nil {
+		argv := outputRedirected(server.Build, binary)
+		if err := buildTool(ctx, dir, argv, env); err != nil {
 			return "", "", fmt.Errorf("MCP server %s: build: %w", server.Name, err)
 		}
 		if err := os.WriteFile(stamp, []byte(head+"\n"), 0o600); err != nil {
@@ -184,6 +196,20 @@ func ensureWorktreeBinary(ctx context.Context, project string, server worktreeSe
 	}
 
 	return binary, head, nil
+}
+
+// outputRedirected points a build command's output at the step's build
+// directory. A command with no -o keeps its own behaviour: the launcher does not
+// guess where a tool writes.
+func outputRedirected(argv []string, binary string) []string {
+	out := append([]string(nil), argv...)
+	for index := 0; index < len(out)-1; index++ {
+		if out[index] == "-o" {
+			out[index+1] = binary
+			return out
+		}
+	}
+	return out
 }
 
 // buildTool runs the tool's own build in its directory.
