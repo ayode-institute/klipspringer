@@ -808,10 +808,23 @@ func TestStalledReportsACallWhoseArgumentsNeverFinished(t *testing.T) {
 		t.Fatalf("age = %v", age)
 	}
 
-	log.calls = map[string]*toolCall{"input": entry("input", now.Add(-5*time.Minute), true, false, false)}
+	// An input phase that stopped growing is a broken stream...
+	quiet := &toolCall{id: "input", tool: "api-check_run_specs", startedAt: now.Add(-10 * time.Minute),
+		grownAt: now.Add(-5 * time.Minute), inputEnded: true}
+	log.calls = map[string]*toolCall{"input": quiet}
 	log.lastCall = "input"
 	if _, phase, _, ok := log.stalled(now); !ok || phase != "input" {
 		t.Fatalf("an input-phase stall = %q %v", phase, ok)
+	}
+
+	// ... but a long command that is still streaming characters is not: the call
+	// has been open far past the limit, and it is moving.
+	streaming := &toolCall{id: "streaming", tool: "shell", startedAt: now.Add(-10 * time.Minute),
+		grownAt: now.Add(-2 * time.Second), inputEnded: false}
+	log.calls = map[string]*toolCall{"streaming": streaming}
+	log.lastCall = "streaming"
+	if _, _, _, ok := log.stalled(now); ok {
+		t.Fatal("a call that is still streaming was reported as a broken stream")
 	}
 
 	log.calls = map[string]*toolCall{"running": entry("running", now.Add(-20*time.Minute), true, true, false)}

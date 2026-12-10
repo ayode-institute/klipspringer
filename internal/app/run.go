@@ -1006,7 +1006,7 @@ loop:
 			// reach it. Stop the step and name the call rather than wait for a
 			// stall that cannot resolve itself.
 			if tool, phase, age, stalled := tools.stalled(time.Now()); stalled {
-				return fmt.Errorf("tool call %q has been open for %s without completing (%s phase); the agent cannot continue past it",
+				return fmt.Errorf("tool call %q has made no progress for %s (%s phase); the agent cannot continue past it",
 					tool, age.Round(time.Second), phase)
 			}
 			for _, p := range processes {

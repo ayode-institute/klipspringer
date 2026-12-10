@@ -88,13 +88,17 @@ type toolCall struct {
 	baseline      int64
 	baselineKnown bool
 	lastChars     int64
-	startWritten  bool
-	inputEnded    bool
-	executing     bool
-	ended         bool
-	inputBytes    *int64
-	inputSHA256   string
-	summary       string
+	// grownAt is when the arguments last moved: the start of the call, then each
+	// time the streamed character count rose. A call in its input phase is alive
+	// while it is moving, however long the command it is describing.
+	grownAt      time.Time
+	startWritten bool
+	inputEnded   bool
+	executing    bool
+	ended        bool
+	inputBytes   *int64
+	inputSHA256  string
+	summary      string
 }
 
 // toolsRow is the shared shape of all three phases. Fields that do not apply
@@ -470,6 +474,7 @@ func (t *toolsLog) Sample() {
 	row.ElapsedMs = &elapsed
 	row.Source = "@liveness"
 	open.lastChars = difference
+	open.grownAt = at
 	t.appendLocked(row)
 }
 
@@ -523,6 +528,12 @@ func (t *toolsLog) Resume() {
 			if call := t.calls[row.CallID]; call != nil && row.InputCharsSoFar != nil {
 				call.lastChars = *row.InputCharsSoFar
 				call.inputEnded = false
+				// The row's time is when the arguments last moved, so a resumed
+				// call is measured for movement from there rather than from a
+				// start that may be many minutes old.
+				if grown, err := time.Parse(time.RFC3339Nano, row.TS); err == nil {
+					call.grownAt = grown
+				}
 			}
 		case "end":
 			delete(t.calls, row.CallID)
@@ -577,7 +588,7 @@ func (t *toolsLog) beginLocked(id, tool string, sequence int64, input any, summa
 		return
 	}
 	if call == nil {
-		call = &toolCall{id: id, tool: tool, startedAt: at}
+		call = &toolCall{id: id, tool: tool, startedAt: at, grownAt: at}
 		t.lastCall = id
 		if chars, ok := t.livenessLocked(); ok {
 			call.baseline, call.baselineKnown = chars, true
@@ -978,13 +989,17 @@ func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration
 	if call == nil || call.ended || call.executing || call.startedAt.IsZero() {
 		return "", "", 0, false
 	}
-	age = now.Sub(call.startedAt)
+	// A call in its input phase is streaming arguments, and a long command can
+	// stream for minutes: the question is not how long it has been open but
+	// whether it is still moving. A call that has published nothing never left
+	// its start phase, and that is measured from the start.
+	since, phase := call.startedAt, "start"
+	if !call.grownAt.IsZero() {
+		since, phase = call.grownAt, "input"
+	}
+	age = now.Sub(since)
 	if age < toolOpenLimit {
 		return "", "", 0, false
-	}
-	phase = "start"
-	if call.inputEnded {
-		phase = "input"
 	}
 	return call.tool, phase, age, true
 }
