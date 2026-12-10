@@ -341,6 +341,51 @@ func (s *Store) Close() error {
 	s.closed = true
 	return errors.Join(s.payload.Close(), s.journal.Close(), s.lock.Close(), s.dir.Close())
 }
+
+// streamKinds are the rows a running stream produces: one row per frame, written
+// once and read back as the raw record. There are tens of them a second and each
+// is a few hundred bytes, so syncing each one turns every frame into a journal
+// transaction — the disk writes many times the bytes the record holds. They are
+// written through the page cache instead: a reader sees them at once, and a
+// machine that loses power loses at most the frames of the last instant of a
+// capture that has no decision in it. Every other kind — turns, lifecycle,
+// tools, prompts, failures — keeps the synced append.
+func streamKind(kind string) bool {
+	switch kind {
+	case "blesbok.event", "live.event", "process.output", "api.snapshot":
+		return true
+	}
+	return false
+}
+
+// appendRow writes one row, syncing it unless it is a stream row.
+func (s *Store) appendRow(d *owned.Directory, name string, b []byte, kind string) (int64, error) {
+	if !streamKind(kind) {
+		return s.append(d, name, b)
+	}
+	f, created, e := d.OpenAppend(name)
+	if e != nil {
+		return 0, e
+	}
+	info, e := f.Stat()
+	if e != nil {
+		f.Close()
+		return 0, e
+	}
+	offset := info.Size()
+	n, e := f.Write(b)
+	if e == nil && n != len(b) {
+		e = io.ErrShortWrite
+	}
+	e = errors.Join(e, f.Close())
+	// A file created here still needs its directory entry: that is the one
+	// metadata write a stream row keeps.
+	if e == nil && created {
+		e = d.Sync()
+	}
+	return offset, e
+}
+
 func (s *Store) append(d *owned.Directory, name string, b []byte) (int64, error) {
 	f, created, e := d.OpenAppend(name)
 	if e != nil {
@@ -601,7 +646,7 @@ func (s *Store) emitLocked(kind string, data any, eventID string, prepared bool)
 		return 0, errors.Join(ErrRaw, e)
 	}
 	name := fmt.Sprintf("s%012d.jsonl", len(s.events)/SegmentRecords)
-	offset, e := s.append(s.journal, name, raw)
+	offset, e := s.appendRow(s.journal, name, raw, kind)
 	if e != nil {
 		s.failed = e
 		return 0, errors.Join(ErrRaw, e)

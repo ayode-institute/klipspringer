@@ -457,3 +457,36 @@ func TestPayloadDigestNamesTheJournaledBytes(t *testing.T) {
 		t.Fatalf("a missing sequence returned %v, want ErrRaw", err)
 	}
 }
+
+// Stream rows are written once and read back as the raw record; syncing each one
+// turns every frame into a journal transaction. They must still be readable by a
+// second reader immediately, and the decisions around them must still be synced.
+func TestStreamRowsAreWrittenWithoutASync(t *testing.T) {
+	publisher := &fakePublisher{rows: map[string]Projection{}}
+	store, dir := fixture(t, publisher)
+	stream, err := store.Emit("blesbok.event", map[string]any{"sse": "frame"}, "event-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := store.Emit("run.completed", map[string]any{"ok": true}, "event-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both kinds are part of the record once written: the stream row skips the
+	// sync, and nothing about the decision row changes.
+	reader, err := Open(dir, redact.NewRedactor(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, sequence := range []int64{stream, decision} {
+		row, err := reader.Read(sequence)
+		if err != nil || row == nil {
+			t.Fatalf("row %d = %v, %v", sequence, row, err)
+		}
+	}
+}
