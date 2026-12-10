@@ -169,6 +169,25 @@ func leaf(name string) bool {
 	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
 }
 
+// OpenAppend opens name for appending and reports whether this call created it.
+// A caller that appends to an existing file does not need to sync the directory:
+// the entry is already durable, and syncing it on every append turns a journal
+// write into a metadata write.
+func (d *Directory) OpenAppend(name string) (*os.File, bool, error) {
+	f, e := d.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_EXCL)
+	if e == nil {
+		return f, true, nil
+	}
+	if !errors.Is(e, os.ErrExist) {
+		return nil, false, e
+	}
+	f, e = d.OpenFile(name, os.O_WRONLY|os.O_APPEND)
+	if e != nil {
+		return nil, false, e
+	}
+	return f, false, nil
+}
+
 // Atomic writes data to name by replacement, syncing the file and its directory before reporting success.
 func (d *Directory) Atomic(name string, data []byte) error {
 	if !leaf(name) {

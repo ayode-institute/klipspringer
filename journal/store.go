@@ -342,7 +342,7 @@ func (s *Store) Close() error {
 	return errors.Join(s.payload.Close(), s.journal.Close(), s.lock.Close(), s.dir.Close())
 }
 func (s *Store) append(d *owned.Directory, name string, b []byte) (int64, error) {
-	f, e := d.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE)
+	f, created, e := d.OpenAppend(name)
 	if e != nil {
 		return 0, e
 	}
@@ -360,7 +360,10 @@ func (s *Store) append(d *owned.Directory, name string, b []byte) (int64, error)
 		e = f.Sync()
 	}
 	e = errors.Join(e, f.Close())
-	if e == nil {
+	// The directory entry needs syncing only when this append created the file.
+	// Syncing it on every append makes each frame a metadata write as well as a
+	// data write, which is what saturates the disk during a long generation.
+	if e == nil && created {
 		e = d.Sync()
 	}
 	return offset, e
