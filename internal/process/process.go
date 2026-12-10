@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/ayode-institute/klipspringer/journal"
 	"github.com/ayode-institute/klipspringer/owned"
 	"github.com/ayode-institute/klipspringer/rawjson"
