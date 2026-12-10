@@ -668,27 +668,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 
-	gatewayStarted, readyValue, e := startGateway(ctx, gatewayClaimWait, time.Second,
-		func() (gatewayAttempt, error) {
-			return process.Start(self, "blesbok", argv, envList(gatewayEnv), workspace, run.Store)
-		},
-		func(attempt gatewayAttempt) (any, error) {
-			started := attempt.(*process.Process)
-			processes = append(processes, started)
-			// Only this attempt is watched: an earlier one has already exited, and
-			// its health would fail the wait for the attempt that replaced it.
-			return waitFor(ctx, []*process.Process{started}, func(ctx context.Context) (any, bool, error) {
-				if _, e := os.Lstat(gatewayReady); os.IsNotExist(e) {
-					return nil, false, nil
-				}
-				m, e := readMap(ctx, gatewayReady, 8<<20)
-				return m, e == nil, e
-			})
-		})
+	gatewayProcess, e := process.Start(self, "blesbok", argv, envList(gatewayEnv), workspace, run.Store)
 	if e != nil {
 		return e
 	}
-	gatewayProcess := gatewayStarted.(*process.Process)
+	processes = append(processes, gatewayProcess)
+	readyValue, e := waitFor(ctx, processes, func(ctx context.Context) (any, bool, error) {
+		if _, e := os.Lstat(gatewayReady); os.IsNotExist(e) {
+			return nil, false, nil
+		}
+		m, e := readMap(ctx, gatewayReady, 8<<20)
+		return m, e == nil, e
+	})
+	if e != nil {
+		return e
+	}
 	gateway, e := mapping(readyValue)
 	if e != nil {
 		return e
