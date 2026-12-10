@@ -688,12 +688,56 @@ func (t *toolsLog) livenessLocked() (int64, bool) {
 // not optional: worker and observer instances share the leaf, and a row that
 // cannot name its instance cannot be attributed to this call.
 type toolLiveness struct {
-	TS         string `json:"ts"`
-	Verdict    string `json:"verdict"`
-	Instance   string `json:"instance"`
-	SinceStart struct {
+	TS             string `json:"ts"`
+	Verdict        string `json:"verdict"`
+	Instance       string `json:"instance"`
+	LastProgressAt string `json:"lastProgressAt"`
+	SinceStart     struct {
 		ToolArgChars json.Number `json:"toolArgChars"`
 	} `json:"sinceStart"`
+}
+
+// moved reports when the instance last produced anything, from the same record
+// the argument counter comes from. This is the turn-level signal: while it
+// advances the model is streaming reasoning, content or arguments, and the
+// stream that will feed an open call is still open.
+func (row toolLiveness) moved(instance string, now time.Time) (time.Time, bool) {
+	if row.Instance != instance || row.Verdict == "dead" || row.LastProgressAt == "" {
+		return time.Time{}, false
+	}
+	stamped, err := time.Parse(time.RFC3339Nano, row.LastProgressAt)
+	if err != nil {
+		stamped, err = time.Parse(time.RFC3339, row.LastProgressAt)
+		if err != nil {
+			return time.Time{}, false
+		}
+	}
+	if stamped.After(now.Add(5 * time.Second)) {
+		return time.Time{}, false
+	}
+	return stamped, true
+}
+
+// progressLocked reads when the instance last moved. The record is the one the
+// argument samples come from; an unreadable record is not evidence of silence,
+// so a missing time says nothing and the call is judged on its own growth.
+func (t *toolsLog) progressLocked() (time.Time, bool) {
+	path := t.livenessFile
+	if path == "" {
+		path = filepath.Join(t.leaf, "@liveness[_last]")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
+	decoder.UseNumber()
+	var row toolLiveness
+	if err := decoder.Decode(&row); err != nil {
+		return time.Time{}, false
+	}
+	return row.moved(t.identity.Instance, t.now())
 }
 
 func (row toolLiveness) chars(instance string, now time.Time) (int64, bool) {
@@ -989,17 +1033,25 @@ func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration
 	if call == nil || call.ended || call.executing || call.startedAt.IsZero() {
 		return "", "", 0, false
 	}
-	// A call in its input phase is streaming arguments, and a long command can
-	// stream for minutes: the question is not how long it has been open but
-	// whether it is still moving. A call that has published nothing never left
-	// its start phase, and that is measured from the start.
-	since, phase := call.startedAt, "start"
+	// A command is not stalled while anything is streaming. Two clocks say so:
+	// the call's own argument growth, and the instance's progress record, which
+	// also advances for reasoning and for another call's arguments — the stream
+	// that will feed this call can be open while this call is quiet. The clock
+	// therefore measures silence, not age, and it starts at the latest movement.
+	moved := call.startedAt
 	if !call.grownAt.IsZero() {
-		since, phase = call.grownAt, "input"
+		moved = call.grownAt
 	}
-	age = now.Sub(since)
+	if at, ok := t.progressLocked(); ok && at.After(moved) {
+		moved = at
+	}
+	age = now.Sub(moved)
 	if age < toolOpenLimit {
 		return "", "", 0, false
+	}
+	phase = "start"
+	if !call.grownAt.IsZero() {
+		phase = "input"
 	}
 	return call.tool, phase, age, true
 }

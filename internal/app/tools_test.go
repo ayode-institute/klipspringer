@@ -833,3 +833,42 @@ func TestStalledReportsACallWhoseArgumentsNeverFinished(t *testing.T) {
 		t.Fatal("a running tool was reported as a broken stream")
 	}
 }
+
+// A command is not stalled while anything is streaming. The call's own growth
+// is one clock; the instance's progress record is the other, and it advances for
+// reasoning and for another call's arguments, so a quiet call under a live
+// stream must not be stopped.
+func TestStalledMeasuresSilenceNotAge(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "liveness.json")
+	publish := func(lastProgress time.Time) {
+		body := `{"ts":"` + now.UTC().Format(time.RFC3339Nano) + `","verdict":"working","instance":"inst","lastProgressAt":"` +
+			lastProgress.UTC().Format(time.RFC3339Nano) + `"}`
+		if err := os.WriteFile(path, []byte(body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := &toolCall{id: "c", tool: "shell", startedAt: now.Add(-20 * time.Minute),
+		grownAt: now.Add(-5 * time.Minute), inputEnded: false}
+	log := &toolsLog{path: filepath.Join(dir, "tools.jsonl"), livenessFile: path,
+		identity: toolsIdentity{Instance: "inst"}, now: func() time.Time { return now },
+		calls: map[string]*toolCall{"c": entry}, lastCall: "c"}
+
+	// The call has not grown for five minutes, but the instance moved 30s ago.
+	publish(now.Add(-30 * time.Second))
+	if _, _, _, ok := log.stalled(now); ok {
+		t.Fatal("a call under a streaming instance was reported as stalled")
+	}
+
+	// The instance itself went quiet four minutes ago: the silence is the stall,
+	// and it is measured from the last movement, not from the call's start.
+	publish(now.Add(-4 * time.Minute))
+	tool, phase, age, ok := log.stalled(now)
+	if !ok || tool != "shell" || phase != "input" {
+		t.Fatalf("stalled = %q %q %v", tool, phase, ok)
+	}
+	if age < 3*time.Minute+50*time.Second || age > 4*time.Minute+10*time.Second {
+		t.Fatalf("silence = %v, want about 4m", age)
+	}
+}
