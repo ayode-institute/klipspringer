@@ -178,7 +178,10 @@ func (p *Process) read(channel string, pipe *os.File) {
 			}
 			p.mu.Unlock()
 			ordinal++
-			id := "process:" + p.name + ":" + channel + ":" + strconv.Itoa(ordinal)
+			// The process is part of the id: a start retried after a refused claim
+			// is another process, and its first captured line is not the same event
+			// as the dead attempt's.
+			id := "process:" + p.name + ":" + strconv.Itoa(p.identity.PID) + ":" + channel + ":" + strconv.Itoa(ordinal)
 			if channel != "control" {
 				if _, err := p.store.ProcessOutput(p.name, channel, line, id); err != nil {
 					p.fail(err)
