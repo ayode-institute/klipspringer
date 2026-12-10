@@ -79,6 +79,10 @@ func Run(ctx context.Context, parent owned.Identity, argv []string, stdout, stde
 				break loop
 			case <-ticker.C:
 				if os.Getppid() != parent.PID || !parent.Matches() {
+					// Say why the child is about to be killed: a containment that
+					// acts silently leaves the parent reading an unexplained exit.
+					fmt.Fprintf(stderr, "guardian: terminating child %d: parent pid %d, ppid %d, matches %v\n",
+						childID.PID, parent.PID, os.Getppid(), parent.Matches())
 					terminating = true
 					break loop
 				}
