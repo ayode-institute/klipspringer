@@ -110,7 +110,10 @@ func Start(binary, name string, argv, env []string, cwd string, store *journal.S
 	go func() { e := cmd.Wait(); p.mu.Lock(); p.waitErr = e; p.mu.Unlock(); close(p.done) }()
 	v, e := value(map[string]any{"name": name, "guardian": identity, "command": argv, "cwd": cwd})
 	if e == nil {
-		_, e = store.Emit("process.started", v, "process-start:"+name)
+		// The id carries the process: a start that is retried after a refused
+		// gateway claim is a second process, and the same id with a different pid
+		// is a conflict the journal rightly refuses.
+		_, e = store.Emit("process.started", v, "process-start:"+name+":"+strconv.Itoa(identity.PID))
 	}
 	if e != nil {
 		_ = p.Stop(context.Background())
