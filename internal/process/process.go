@@ -160,7 +160,8 @@ func (p *Process) read(channel string, pipe *os.File) {
 	for {
 		part, e := reader.ReadSlice('\n')
 		if len(line)+len(part) > rawjson.MaxBytes {
-			p.fail(ErrProcess)
+			p.fail(fmt.Errorf("%w: %s line is %d bytes, over the %d-byte capture limit",
+				ErrProcess, channel, len(line)+len(part), rawjson.MaxBytes))
 			return
 		}
 		line = append(line, part...)
@@ -201,7 +202,7 @@ func (p *Process) read(channel string, pipe *os.File) {
 							b, _ := json.Marshal(v)
 							var child owned.Identity
 							if json.Unmarshal(b, &child) != nil || child.PID <= 0 {
-								p.fail(ErrProcess)
+								p.fail(fmt.Errorf("%w: the guardian reported an unusable child identity %q", ErrProcess, string(b)))
 								return
 							}
 							p.mu.Lock()
@@ -215,7 +216,7 @@ func (p *Process) read(channel string, pipe *os.File) {
 					}
 				}
 				if !matched {
-					p.fail(ErrProcess)
+					p.fail(fmt.Errorf("%w: unmatched %s line %q", ErrProcess, channel, string(line)))
 					return
 				}
 			}
