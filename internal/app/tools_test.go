@@ -785,3 +785,38 @@ func TestToolsLogReadsTheLocalLivenessSnapshot(t *testing.T) {
 		t.Fatalf("local liveness growth was not projected: %s", body)
 	}
 }
+
+// A call whose arguments never finished is reported; one that is running, one
+// that ended, and one still inside the limit are not.
+func TestStalledReportsACallWhoseArgumentsNeverFinished(t *testing.T) {
+	now := time.Now()
+	entry := func(id string, started time.Time, inputEnded, executing, ended bool) *toolCall {
+		return &toolCall{id: id, tool: "api-check_run_specs", startedAt: started,
+			inputEnded: inputEnded, executing: executing, ended: ended}
+	}
+	log := &toolsLog{calls: map[string]*toolCall{
+		"old":      entry("old", now.Add(-4*time.Minute), false, false, false),
+		"running":  entry("running", now.Add(-20*time.Minute), true, true, false),
+		"finished": entry("finished", now.Add(-20*time.Minute), true, true, true),
+		"fresh":    entry("fresh", now.Add(-30*time.Second), false, false, false),
+	}, lastCall: "old"}
+	tool, phase, age, ok := log.stalled(now)
+	if !ok || tool != "api-check_run_specs" || phase != "start" {
+		t.Fatalf("stalled = %q %q %v %v", tool, phase, age, ok)
+	}
+	if age < 4*time.Minute {
+		t.Fatalf("age = %v", age)
+	}
+
+	log.calls = map[string]*toolCall{"input": entry("input", now.Add(-5*time.Minute), true, false, false)}
+	log.lastCall = "input"
+	if _, phase, _, ok := log.stalled(now); !ok || phase != "input" {
+		t.Fatalf("an input-phase stall = %q %v", phase, ok)
+	}
+
+	log.calls = map[string]*toolCall{"running": entry("running", now.Add(-20*time.Minute), true, true, false)}
+	log.lastCall = "running"
+	if _, _, _, ok := log.stalled(now); ok {
+		t.Fatal("a running tool was reported as a broken stream")
+	}
+}

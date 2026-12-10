@@ -1001,6 +1001,14 @@ loop:
 			if e = c.Failure(); e != nil {
 				return e
 			}
+			// A tool call whose arguments never finished is a broken stream: the
+			// agent is blocked on a call the tool never received, and no wake can
+			// reach it. Stop the step and name the call rather than wait for a
+			// stall that cannot resolve itself.
+			if tool, phase, age, stalled := tools.stalled(time.Now()); stalled {
+				return fmt.Errorf("tool call %q has been open for %s without completing (%s phase); the agent cannot continue past it",
+					tool, age.Round(time.Second), phase)
+			}
 			for _, p := range processes {
 				if e = p.Health(); e != nil {
 					return e

@@ -76,6 +76,7 @@ type toolsLog struct {
 	now          func() time.Time
 	appendRow    func(string, any) error
 	calls        map[string]*toolCall
+	lastCall     string
 	failures     int
 }
 
@@ -577,6 +578,7 @@ func (t *toolsLog) beginLocked(id, tool string, sequence int64, input any, summa
 	}
 	if call == nil {
 		call = &toolCall{id: id, tool: tool, startedAt: at}
+		t.lastCall = id
 		if chars, ok := t.livenessLocked(); ok {
 			call.baseline, call.baselineKnown = chars, true
 		}
@@ -952,4 +954,37 @@ func toolExitCode(result any) (int64, bool) {
 func nestedMap(value map[string]any, key string) map[string]any {
 	nested, _ := value[key].(map[string]any)
 	return nested
+}
+
+// toolOpenLimit bounds a tool call that has been opened but has not started
+// running. The model streams a call's arguments in one turn; a call still
+// waiting for them minutes later is a broken stream, not work. A call that is
+// executing is the tool's own business and is not bounded here.
+const toolOpenLimit = 3 * time.Minute
+
+// stalled reports a call whose arguments never finished. Waiting cannot
+// complete the step, and a wake cannot reach a turn that is blocked on the open
+// call, so the run has to stop and say which call it was.
+func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration, ok bool) {
+	if t == nil {
+		return "", "", 0, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Only the newest call can be the one the turn is blocked on: an earlier
+	// call the model abandoned when it chose another is not a broken stream, and
+	// the turn that followed it has moved on.
+	call := t.calls[t.lastCall]
+	if call == nil || call.ended || call.executing || call.startedAt.IsZero() {
+		return "", "", 0, false
+	}
+	age = now.Sub(call.startedAt)
+	if age < toolOpenLimit {
+		return "", "", 0, false
+	}
+	phase = "start"
+	if call.inputEnded {
+		phase = "input"
+	}
+	return call.tool, phase, age, true
 }
