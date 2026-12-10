@@ -1033,6 +1033,13 @@ func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration
 	if call == nil || call.ended || call.executing || call.startedAt.IsZero() {
 		return "", "", 0, false
 	}
+	// Arguments that completed were handed to the tool: `tool.execute.before` is
+	// the usual sign, but a call whose input digest and size are recorded has
+	// already been submitted even when that event was not observed. The tool owns
+	// it from then on, and a suite may legitimately run for many minutes.
+	if call.inputEnded && call.inputBytes != nil {
+		return "", "", 0, false
+	}
 	// A command is not stalled while anything is streaming. Two clocks say so:
 	// the call's own argument growth, and the instance's progress record, which
 	// also advances for reasoning and for another call's arguments — the stream

@@ -872,3 +872,16 @@ func TestStalledMeasuresSilenceNotAge(t *testing.T) {
 		t.Fatalf("silence = %v, want about 4m", age)
 	}
 }
+
+// A call whose arguments completed belongs to the tool: a suite may run for
+// many minutes, and the record itself says the input was submitted.
+func TestStalledSparesACallWhoseInputCompleted(t *testing.T) {
+	now := time.Now()
+	bytes := int64(1076)
+	call := &toolCall{id: "c", tool: "api-check_run_specs", startedAt: now.Add(-20 * time.Minute),
+		inputEnded: true, inputBytes: &bytes}
+	log := &toolsLog{calls: map[string]*toolCall{"c": call}, lastCall: "c"}
+	if _, _, _, ok := log.stalled(now); ok {
+		t.Fatal("a submitted call was reported as a broken stream")
+	}
+}
