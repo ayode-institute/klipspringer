@@ -238,17 +238,26 @@ func (p *Process) Prefix(channel string) []byte {
 }
 func (p *Process) Health() error {
 	p.mu.Lock()
-	e := p.error
-	p.mu.Unlock()
-	if e != nil {
-		return ErrProcess
-	}
+	e, waitErr := p.error, p.waitErr
+	ended := false
 	select {
 	case <-p.done:
-		return ErrProcess
+		ended = true
 	default:
-		return nil
 	}
+	p.mu.Unlock()
+	// The failure this process recorded is the reason a caller needs; replacing
+	// it with the sentinel hid the line, the id or the exit that caused it.
+	if e != nil {
+		return e
+	}
+	if ended {
+		if waitErr != nil {
+			return fmt.Errorf("%w: %s exited: %v", ErrProcess, p.name, waitErr)
+		}
+		return fmt.Errorf("%w: %s exited", ErrProcess, p.name)
+	}
+	return nil
 }
 func (p *Process) Stop(ctx context.Context) error {
 	p.stopOnce.Do(func() {
