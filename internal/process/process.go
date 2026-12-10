@@ -302,7 +302,7 @@ func (p *Process) Stop(ctx context.Context) error {
 		v, encodeErr := value(map[string]any{"name": p.name, "guardian": p.identity, "guardianExitCode": code})
 		var emitErr error
 		if encodeErr == nil {
-			_, emitErr = p.store.Emit("process.stopped", v, "process-stop:"+p.name)
+			_, emitErr = p.store.Emit("process.stopped", v, "process-stop:"+p.name+":"+strconv.Itoa(p.identity.PID))
 		}
 		p.stopErr = errors.Join(e, captureErr, encodeErr, emitErr)
 	})
