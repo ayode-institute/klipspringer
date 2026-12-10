@@ -80,6 +80,7 @@ var specs = map[string][]Spec{
 		{Name: "blesbok", Key: "blesbok", Kind: "string", Required: false, Default: "blesbok", Choices: nil},
 		{Name: "provider-id", Key: "provider_id", Kind: "string", Required: false, Default: "blesbok", Choices: []string{"blesbok", "modelrouter"}},
 		{Name: "mcp-config", Key: "mcp_config", Kind: "string", Required: false, Default: nil, Choices: nil},
+		{Name: "mcp-worktree", Key: "mcp_worktree", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "parent-pid", Key: "parent_pid", Kind: "int", Required: false, Default: 0, Choices: nil},
 		{Name: "report", Key: "report", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "attribution-issue", Key: "attribution_issue", Kind: "int", Required: false, Default: 0, Choices: nil},

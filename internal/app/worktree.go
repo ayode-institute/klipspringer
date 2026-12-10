@@ -1,0 +1,230 @@
+// © 2024–2026 ĀYŌDÈ: Organization for the Advancement of Youth through Opportunities in Digital Education.
+// SPDX-License-Identifier: MIT
+//
+// Licensed under the MIT License. See LICENSE in the repository root.
+// https://ayode.institute
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ayode-institute/klipspringer/internal/process"
+	"github.com/ayode-institute/klipspringer/journal"
+)
+
+const (
+	// mcpBuildTimeout bounds one tool's build. A cold module cache is the slow
+	// case; the tool's own compilation is seconds.
+	mcpBuildTimeout = 5 * time.Minute
+	// mcpReadyTimeout bounds one server's startup, as it does for Eland.
+	mcpReadyTimeout = 30 * time.Second
+)
+
+// worktreeServer is one MCP server a step declared: the tool inside the route's
+// worktree, how it is built at the checked-out head, and the arguments it is
+// started with. The route names servers; this file names the command.
+type worktreeServer struct {
+	Name  string   `json:"name"`
+	Path  string   `json:"path"`
+	Build []string `json:"build"`
+	Args  []string `json:"args,omitempty"`
+	Ready string   `json:"ready,omitempty"`
+}
+
+type worktreeDeclaration struct {
+	Servers []worktreeServer `json:"servers"`
+}
+
+// startWorktreeServers builds each declared server from the worktree's head and
+// starts it for this session, returning the opencode `mcp.servers` map. Every
+// server is owned by the step: it is stopped with the rest of the tree, and a
+// failure here refuses the step rather than starting it without its tools.
+//
+// The declaration is read before opencode starts because an MCP server cannot be
+// added to an agent's turn after it has begun.
+func startWorktreeServers(ctx context.Context, supervisor, declarationPath, project string, store *journal.Store, env []string, processes *[]*process.Process) (map[string]any, error) {
+	body, err := os.ReadFile(declarationPath)
+	if err != nil {
+		return nil, fmt.Errorf("read the MCP declaration: %w", err)
+	}
+	var declaration worktreeDeclaration
+	if err := json.Unmarshal(body, &declaration); err != nil {
+		return nil, fmt.Errorf("decode the MCP declaration: %w", err)
+	}
+	servers := make(map[string]any, len(declaration.Servers))
+	for _, server := range declaration.Servers {
+		url, err := startWorktreeServer(ctx, supervisor, project, server, store, env, processes)
+		if err != nil {
+			return nil, err
+		}
+		servers[server.Name] = map[string]any{"type": "remote", "url": url}
+	}
+	return servers, nil
+}
+
+// startWorktreeServer builds one tool at the worktree's head and starts it on a
+// loopback port. A tool whose path carries uncommitted work is refused: the
+// binary a step runs is the code the candidate committed, which is the only
+// version a review of that tool could mean.
+func startWorktreeServer(ctx context.Context, supervisor, project string, server worktreeServer, store *journal.Store, env []string, processes *[]*process.Process) (string, error) {
+	if strings.TrimSpace(server.Name) == "" {
+		return "", fmt.Errorf("an MCP declaration names no server")
+	}
+	if strings.TrimSpace(server.Path) == "" || filepath.IsAbs(server.Path) {
+		return "", fmt.Errorf("MCP server %s: path must be relative to the worktree", server.Name)
+	}
+	if len(server.Build) == 0 {
+		return "", fmt.Errorf("MCP server %s: no build command", server.Name)
+	}
+	binary, head, err := ensureWorktreeBinary(ctx, project, server, env)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(project, server.Path)
+
+	port, err := freeLoopbackPort()
+	if err != nil {
+		return "", fmt.Errorf("MCP server %s: %w", server.Name, err)
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", port)
+	argv := append([]string{binary}, append(append([]string(nil), server.Args...), "--listen", address)...)
+	started, err := process.Start(supervisor, server.Name, argv, env, dir, store)
+	if err != nil {
+		return "", fmt.Errorf("MCP server %s: start: %w", server.Name, err)
+	}
+	*processes = append(*processes, started)
+
+	ready := server.Ready
+	if ready == "" {
+		ready = "/"
+	}
+	if err := waitServerReady(ctx, port, ready); err != nil {
+		return "", fmt.Errorf("MCP server %s did not become ready: %w", server.Name, err)
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+	_, _ = store.Emit("mcp.worktree", map[string]any{
+		"name": server.Name, "path": server.Path, "commit": head, "binary": binary, "url": url,
+	}, "mcp.worktree:"+server.Name)
+	fmt.Fprintf(os.Stderr, "klipspringer: mcp %s from %s@%s on %s\n", server.Name, server.Path, head[:min(8, len(head))], url)
+	return url, nil
+}
+
+// ensureWorktreeBinary returns the tool's binary, building it when the stamped
+// head is not the worktree's. It refuses a tool whose path carries uncommitted
+// work: the binary a step runs is the code the candidate committed, which is the
+// only version a review of that tool could mean.
+func ensureWorktreeBinary(ctx context.Context, project string, server worktreeServer, env []string) (string, string, error) {
+	dir := filepath.Join(project, server.Path)
+	if !within(dir, project) {
+		return "", "", fmt.Errorf("MCP server %s: path %q leaves the worktree", server.Name, server.Path)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", "", fmt.Errorf("MCP server %s: %s is not a directory in the worktree", server.Name, server.Path)
+	}
+
+	head, err := gitLine(ctx, project, "rev-parse", "HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("MCP server %s: read the worktree head: %w", server.Name, err)
+	}
+	dirty, err := gitLine(ctx, project, "status", "--porcelain", "--", server.Path)
+	if err != nil {
+		return "", "", fmt.Errorf("MCP server %s: read the worktree status: %w", server.Name, err)
+	}
+	if dirty != "" {
+		return "", "", fmt.Errorf("MCP server %s: %s has uncommitted changes, and a step runs the tool at HEAD; commit them first", server.Name, server.Path)
+	}
+
+	binary := filepath.Join(dir, ".build", server.Name)
+	stamp := binary + ".stamp"
+	recorded, _ := os.ReadFile(stamp)
+	if strings.TrimSpace(string(recorded)) != head {
+		if err := buildTool(ctx, dir, server.Build, env); err != nil {
+			return "", "", fmt.Errorf("MCP server %s: build: %w", server.Name, err)
+		}
+		if err := os.WriteFile(stamp, []byte(head+"\n"), 0o600); err != nil {
+			return "", "", fmt.Errorf("MCP server %s: record the build: %w", server.Name, err)
+		}
+	}
+
+	return binary, head, nil
+}
+
+// buildTool runs the tool's own build in its directory.
+func buildTool(ctx context.Context, dir string, argv []string, env []string) error {
+	built, cancel := context.WithTimeout(ctx, mcpBuildTimeout)
+	defer cancel()
+	command := exec.CommandContext(built, argv[0], argv[1:]...)
+	command.Dir = dir
+	command.Env = env
+	output, err := command.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if message != "" {
+			return fmt.Errorf("%w: %s", err, message)
+		}
+		return err
+	}
+	return nil
+}
+
+// gitLine runs one git query against the worktree and returns its trimmed first
+// line.
+func gitLine(ctx context.Context, dir string, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	output, err := command.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// freeLoopbackPort reserves one free loopback port for a server.
+func freeLoopbackPort() (int, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).Port, nil
+}
+
+// waitReady polls the server's health path until it answers 200, as Eland does
+// for the servers it owns.
+func waitServerReady(ctx context.Context, port int, path string) error {
+	deadline := time.Now().Add(mcpReadyTimeout)
+	client := &http.Client{Timeout: time.Second}
+	url := fmt.Sprintf("http://127.0.0.1:%d%s", port, path)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		response, err := client.Get(url)
+		if err == nil {
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("no 200 from %s within %s", url, mcpReadyTimeout)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
