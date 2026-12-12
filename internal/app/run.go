@@ -780,7 +780,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// MCP server cannot be added to an agent's turn after it has begun. A step
 	// that declares none gets none.
 	if declaration := a.String("mcp_worktree"); declaration != "" {
-		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, os.Environ(), &processes)
+		// An MCP server gets the step's declared environment, not Klipspringer's
+		// own: a tool that resolves a dependency through a configured variable (a
+		// package path, a tool root) must see what the configuration says, and
+		// os.Environ() here is the launcher's environment, which carries neither
+		// the child entries nor the step's tokens. The minimal base keeps the
+		// runtime's own secrets (OPENCODE_PASSWORD) out of every tool.
+		mcpEnv, e := mcpEnvironment(childEntries, map[string]string{
+			"home":             home,
+			"projectDirectory": projectDirectory(a),
+			"scratchDirectory": scratch,
+		})
+		if e != nil {
+			return e
+		}
+		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, &processes)
 		if mcpErr != nil {
 			return mcpErr
 		}
@@ -1059,6 +1073,25 @@ loop:
 
 // projectDirectory is the issue's project directory. project-directory is the
 // standard option; cwd is the deprecated key an older envelope carries.
+// mcpEnvironment is the environment an MCP server is started with: the launcher's
+// minimal base plus the child-environment entries the runtime configuration
+// declares. It deliberately is NOT os.Environ() (which carries neither the child
+// entries nor the step's tokens) and NOT the agent's nativeEnv (which carries the
+// runtime's own secrets): a tool must see the configuration that names it and
+// nothing more.
+func mcpEnvironment(childEntries []childEnvironmentEntry, tokens map[string]string) ([]string, error) {
+	for _, entry := range childEntries {
+		if err := refuseChildName(entry.Name); err != nil {
+			return nil, err
+		}
+	}
+	env := cleanEnv()
+	if err := applyChildEnvironment(env, childEntries, tokens); err != nil {
+		return nil, err
+	}
+	return envList(env), nil
+}
+
 func projectDirectory(args cli.Args) string {
 	if value := args.String("project_directory"); value != "" {
 		return value
