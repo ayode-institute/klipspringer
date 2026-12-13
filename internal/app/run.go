@@ -780,10 +780,33 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// MCP server cannot be added to an agent's turn after it has begun. A step
 	// that declares none gets none.
 	if declaration := a.String("mcp_worktree"); declaration != "" {
-		// Hartebeest exports the segment's lease id to this process (Options.Env
-		// in the launch envelope); the protected MCP servers see it as a header,
-		// so the agent never carries it.
-		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, os.Environ(), strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), &processes)
+		// An MCP server gets the step's declared environment, not Klipspringer's
+		// own: a tool that resolves a dependency through a configured variable (a
+		// package path, a tool root) must see what the configuration says, and
+		// os.Environ() here is the launcher's environment, which carries neither
+		// the child entries nor the step's tokens. The minimal base keeps the
+		// runtime's own secrets (OPENCODE_PASSWORD) out of every tool.
+		mcpEnv, e := mcpEnvironment(childEntries, map[string]string{
+			"home":             home,
+			"projectDirectory": projectDirectory(a),
+			"scratchDirectory": scratch,
+		})
+		if e != nil {
+			return e
+		}
+		// The protected service's deployment facts come from the launcher, never
+		// from the step: SASSABY_* is refused in child entries, and the agent must
+		// not be able to point a verifier at another store. KUDU_LEASE_GATE is the
+		// operator's enforce switch. Both are read from this process, which
+		// Hartebeest launches with the route's environment.
+		for _, name := range []string{"SASSABY_ROOT", "KUDU_LEASE_GATE"} {
+			if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+				mcpEnv = append(mcpEnv, name+"="+value)
+			}
+		}
+		// Hartebeest exports the segment's lease id to this process (Options.Env);
+		// the protected MCP servers see it as a header, so the agent never carries it.
+		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), &processes)
 		if mcpErr != nil {
 			return mcpErr
 		}
@@ -1062,6 +1085,25 @@ loop:
 
 // projectDirectory is the issue's project directory. project-directory is the
 // standard option; cwd is the deprecated key an older envelope carries.
+// mcpEnvironment is the environment an MCP server is started with: the launcher's
+// minimal base plus the child-environment entries the runtime configuration
+// declares. It deliberately is NOT os.Environ() (which carries neither the child
+// entries nor the step's tokens) and NOT the agent's nativeEnv (which carries the
+// runtime's own secrets): a tool must see the configuration that names it and
+// nothing more.
+func mcpEnvironment(childEntries []childEnvironmentEntry, tokens map[string]string) ([]string, error) {
+	for _, entry := range childEntries {
+		if err := refuseChildName(entry.Name); err != nil {
+			return nil, err
+		}
+	}
+	env := cleanEnv()
+	if err := applyChildEnvironment(env, childEntries, tokens); err != nil {
+		return nil, err
+	}
+	return envList(env), nil
+}
+
 func projectDirectory(args cli.Args) string {
 	if value := args.String("project_directory"); value != "" {
 		return value
