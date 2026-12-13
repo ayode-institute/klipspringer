@@ -22,6 +22,8 @@ import (
 const responderPromptBytes = 24 << 10
 const responderEvidenceBytes = 8 << 10
 const responderEvidenceFiles = 8
+const responderJournalRead = 4 << 20
+const responderJournalBytes = 16 << 10
 
 // responderContract is the whole authority of the route responder. It answers
 // from the record it is given and nothing else; any owner decision is escalated.
@@ -60,6 +62,8 @@ func responderFor(gatewayAddress, gatewayToken, model, stepDir, runDir string) f
 			trimmedFile(filepath.Join(runDir, "route.accepted.json"), responderPromptBytes),
 			"## Planning receipt",
 			trimmedFile(filepath.Join(runDir, "planning.json"), responderPromptBytes),
+			"## Run journal (completed decisions)",
+			journalDecisionText(runDir),
 			"## Evidence beside the step",
 			evidenceText(stepDir),
 			"## Question",
@@ -161,6 +165,51 @@ func writeResponderRecord(stepDir string, record map[string]any) error {
 }
 
 // trimmedFile reads at most limit bytes of a regular file, or says it is absent.
+// journalDecisionText is the run's chronology as the responder reads it: one
+// line per completed step that recorded a decision. This is the record #8341
+// asked for; before it, a responder that read only the step's own evidence could
+// not see the predecessor's verdict or the implementation that addressed a
+// finding, and escalated a question the run had already answered.
+func journalDecisionText(runDir string) string {
+	file, err := os.Open(filepath.Join(runDir, "journal.jsonl"))
+	if err != nil {
+		return "(absent: journal.jsonl)"
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, responderJournalRead+1))
+	if err != nil {
+		return "(unreadable: journal.jsonl)"
+	}
+	lines := []string{}
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var row struct {
+			StepID   string `json:"stepId"`
+			State    string `json:"state"`
+			Outcome  string `json:"outcome"`
+			Decision string `json:"decision"`
+			At       string `json:"at"`
+		}
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		if row.Outcome != "completed" || strings.TrimSpace(row.Decision) == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s %s [%s]: %s", row.At, row.StepID, row.State, row.Decision))
+	}
+	if len(lines) == 0 {
+		return "(no completed step recorded a decision)"
+	}
+	text := strings.Join(lines, "\n")
+	if len(text) > responderJournalBytes {
+		text = text[:responderJournalBytes] + "\n(journal decisions truncated)"
+	}
+	return text
+}
+
 func trimmedFile(path string, limit int64) string {
 	file, err := os.Open(path)
 	if err != nil {
