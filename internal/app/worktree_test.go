@@ -162,13 +162,16 @@ func main() {
 			done()
 		}
 	})
-	servers, err := startWorktreeServers(ctx, supervisor, declaration, root, store, os.Environ(), &processes)
+	servers, err := startWorktreeServers(ctx, supervisor, declaration, root, store, os.Environ(), "lease-test-1", &processes)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	server, ok := servers["probe"].(map[string]any)
 	if !ok || server["type"] != "remote" {
 		t.Fatalf("servers = %+v", servers)
+	}
+	if headers, ok := server["headers"].(map[string]string); !ok || headers["X-Kudu-Lease-Id"] != "lease-test-1" {
+		t.Fatalf("server headers = %+v, want the step's lease id", server["headers"])
 	}
 	url, _ := server["url"].(string)
 	response, err := http.Get(strings.TrimSuffix(url, "/mcp") + "/")
@@ -178,5 +181,19 @@ func main() {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("probe status = %d", response.StatusCode)
+	}
+}
+
+// Every MCP server connection carries the step's Kudu lease id when the step
+// holds one, so a protected service can verify it without the agent copying it.
+func TestMCPServerConfigCarriesTheLeaseID(t *testing.T) {
+	entry := mcpServerConfig("http://127.0.0.1:1234/mcp", "lease-abc")
+	headers, ok := entry["headers"].(map[string]string)
+	if !ok || headers["X-Kudu-Lease-Id"] != "lease-abc" {
+		t.Fatalf("headers = %+v, want X-Kudu-Lease-Id=lease-abc", entry["headers"])
+	}
+	plain := mcpServerConfig("http://127.0.0.1:1234/mcp", "")
+	if _, present := plain["headers"]; present {
+		t.Fatalf("a step with no lease sent a lease header: %+v", plain)
 	}
 }

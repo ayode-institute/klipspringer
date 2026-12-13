@@ -794,7 +794,19 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		if e != nil {
 			return e
 		}
-		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, &processes)
+		// The protected service's deployment facts come from the launcher, never
+		// from the step: SASSABY_* is refused in child entries, and the agent must
+		// not be able to point a verifier at another store. KUDU_LEASE_GATE is the
+		// operator's enforce switch. Both are read from this process, which
+		// Hartebeest launches with the route's environment.
+		for _, name := range []string{"SASSABY_ROOT", "KUDU_LEASE_GATE"} {
+			if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+				mcpEnv = append(mcpEnv, name+"="+value)
+			}
+		}
+		// Hartebeest exports the segment's lease id to this process (Options.Env);
+		// the protected MCP servers see it as a header, so the agent never carries it.
+		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), &processes)
 		if mcpErr != nil {
 			return mcpErr
 		}
