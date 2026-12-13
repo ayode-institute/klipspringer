@@ -444,6 +444,12 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	}); e != nil {
 		return e
 	}
+	// The lease the route holds and the store it verifies against are facts of
+	// the launch, not of the step: inject them after the child environment, so a
+	// step cannot point them elsewhere, and so the agent can run `kudu explain`
+	// with the id Hartebeest exported. SASSABY_* is refused in child entries for
+	// exactly this reason; the launcher's own value is the trusted one.
+	injectLeaseEnvironment(nativeEnv, os.Getenv)
 	if _, e = run.Store.Emit("runtime.environment", environmentRecord(childEntries, nativeEnv), "runtime.environment"); e != nil {
 		return e
 	}
@@ -1102,6 +1108,18 @@ func mcpEnvironment(childEntries []childEnvironmentEntry, tokens map[string]stri
 		return nil, err
 	}
 	return envList(env), nil
+}
+
+// injectLeaseEnvironment copies the launcher's lease facts into the agent's
+// environment after the step's declarations have been applied. An unset fact is
+// left unset rather than invented: a route with no lease exports no id, and a
+// delivery that needs one must refuse, not guess.
+func injectLeaseEnvironment(env map[string]string, getenv func(string) string) {
+	for _, name := range []string{"KUDU_LEASE_ID", "SASSABY_ROOT", "KUDU_LEASE_GATE"} {
+		if value := strings.TrimSpace(getenv(name)); value != "" {
+			env[name] = value
+		}
+	}
 }
 
 func projectDirectory(args cli.Args) string {
