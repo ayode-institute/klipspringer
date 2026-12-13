@@ -251,9 +251,9 @@ forever. Klipspringer's capture plugin replaces it with one that asks the run's
 
 - the plugin writes `question.json` in the step directory and POSTs the question
   to the run's `/respond` endpoint (the collector, token-authenticated);
-- Klipspringer assembles the step brief, the route, the planning receipt and the
-  evidence beside the step, makes one bounded gateway completion and writes
-  `query.response.json`;
+- Klipspringer assembles the step brief, the route, the planning receipt, the
+  run journal's completed decisions and the evidence beside the step, makes one
+  bounded gateway completion and writes `query.response.json`;
 - the responder answers from that record, or returns `escalate` / `stop`. A
   refusal is returned to the model as the instruction to record the blocker and
   end the step; there is no re-ask.
