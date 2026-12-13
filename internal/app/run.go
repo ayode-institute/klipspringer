@@ -780,7 +780,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// MCP server cannot be added to an agent's turn after it has begun. A step
 	// that declares none gets none.
 	if declaration := a.String("mcp_worktree"); declaration != "" {
-		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, os.Environ(), &processes)
+		// Hartebeest exports the segment's lease id to this process (Options.Env
+		// in the launch envelope); the protected MCP servers see it as a header,
+		// so the agent never carries it.
+		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, os.Environ(), strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), &processes)
 		if mcpErr != nil {
 			return mcpErr
 		}
