@@ -10,10 +10,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/ayode-institute/klipspringer/internal/redact"
 	"github.com/ayode-institute/klipspringer/journal"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,5 +177,34 @@ func TestCompiledChildCannotForgeLifecycleRecords(t *testing.T) {
 	}
 	if counts["process.child.started"] != 1 || counts["process.child.exit"] != 1 || p.Child().PID <= 1 || !seenPartial {
 		t.Fatal("untrusted output altered lifecycle or final bytes", counts, p.Child(), seenPartial)
+	}
+}
+
+// A child's exit must carry its last words and status. The launch that reported
+// only "blesbok exited: signal: killed" hid the one line that named the reason.
+func TestHealthReportsCapturedOutputWithTheExit(t *testing.T) {
+	p := &Process{name: "blesbok", done: make(chan struct{}), prefix: map[string][]byte{
+		"stderr": []byte("blesbok: record sink is not receiving events\nsecond line\n"),
+		"stdout": []byte("starting\n"),
+	}}
+	close(p.done)
+	p.waitErr = errors.New("signal: killed")
+	err := p.Health()
+	if err == nil || !errors.Is(err, ErrProcess) {
+		t.Fatalf("Health = %v, want ErrProcess", err)
+	}
+	for _, want := range []string{"signal: killed", "stderr: blesbok: record sink", "stdout: starting"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("Health hides %q: %v", want, err)
+		}
+	}
+}
+
+func TestHealthSaysWhenNothingWasCaptured(t *testing.T) {
+	p := &Process{name: "blesbok", done: make(chan struct{})}
+	close(p.done)
+	p.waitErr = errors.New("exit status 1")
+	if err := p.Health(); err == nil || !strings.Contains(err.Error(), "(no output captured)") {
+		t.Fatalf("Health = %v, want the no-output fact", err)
 	}
 }

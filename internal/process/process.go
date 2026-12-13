@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -249,15 +250,66 @@ func (p *Process) Health() error {
 	// The failure this process recorded is the reason a caller needs; replacing
 	// it with the sentinel hid the line, the id or the exit that caused it.
 	if e != nil {
-		return e
+		return fmt.Errorf("%w%s", e, p.exitDetail())
 	}
 	if ended {
+		// The child's last words are the reason a launch failed; report them
+		// before the pipes are closed, or the next reader has nothing to see.
+		p.drainOutput(2 * time.Second)
 		if waitErr != nil {
-			return fmt.Errorf("%w: %s exited: %v", ErrProcess, p.name, waitErr)
+			return fmt.Errorf("%w: %s exited: %v%s", ErrProcess, p.name, waitErr, p.exitDetail())
 		}
-		return fmt.Errorf("%w: %s exited", ErrProcess, p.name)
+		return fmt.Errorf("%w: %s exited%s", ErrProcess, p.name, p.exitDetail())
 	}
 	return nil
+}
+
+// exitDetail is the child's captured output, bounded and single-line, for an
+// error that reports the child's exit. No output is itself a fact: a process
+// killed before it wrote anything must say so rather than look truncated.
+func (p *Process) exitDetail() string {
+	p.mu.Lock()
+	stdout := bytes.Clone(p.prefix["stdout"])
+	stderr := bytes.Clone(p.prefix["stderr"])
+	p.mu.Unlock()
+	parts := make([]string, 0, 2)
+	if text := outputTail(stderr); text != "" {
+		parts = append(parts, "stderr: "+text)
+	}
+	if text := outputTail(stdout); text != "" {
+		parts = append(parts, "stdout: "+text)
+	}
+	if len(parts) == 0 {
+		return " (no output captured)"
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
+}
+
+// outputTail bounds one channel's captured output to the most recent bytes and
+// flattens newlines so the diagnostic stays one journal line.
+func outputTail(raw []byte) string {
+	const limit = 2000
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return ""
+	}
+	if len(text) > limit {
+		text = text[len(text)-limit:]
+	}
+	text = strings.ReplaceAll(text, "\r", "")
+	return strings.ReplaceAll(text, "\n", " | ")
+}
+
+// drainOutput gives the reader goroutines a bounded chance to consume what the
+// child wrote before it exited. Without this, Health can report an exit while
+// the last stderr lines are still in the pipe.
+func (p *Process) drainOutput(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() { p.readers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 func (p *Process) Stop(ctx context.Context) error {
 	p.stopOnce.Do(func() {
