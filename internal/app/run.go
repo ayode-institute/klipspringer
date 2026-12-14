@@ -763,7 +763,17 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		nativeEnv[k] = v
 	}
 	nativeEnv["KLIP_ATTRIBUTION_HEADERS"] = attributionHeaderMapping()
-	for k, v := range map[string]string{"ISSUE": strconv.FormatInt(a.Int("attribution_issue"), 10), "ENTRY_POINT": a.String("attribution_entry_point"), "WORK_PATH": a.String("attribution_work_path"), "RUN": runID} {
+	// The ISSUE slot is the issue attribution a gated server compares against the
+	// lease subject, byte for byte. The flag carries a bare number, which can
+	// never equal "owner/repo#number"; a caller that supplies the full reference
+	// in KLIP_ATTRIBUTION_ISSUE (hartebeest does) wins over the numeric flag.
+	attributionIssue := strings.TrimSpace(os.Getenv("KLIP_ATTRIBUTION_ISSUE"))
+	if attributionIssue == "" {
+		if n := a.Int("attribution_issue"); n != 0 {
+			attributionIssue = strconv.FormatInt(n, 10)
+		}
+	}
+	for k, v := range map[string]string{"ISSUE": attributionIssue, "ENTRY_POINT": a.String("attribution_entry_point"), "WORK_PATH": a.String("attribution_work_path"), "RUN": runID} {
 		if v != "" && v != "0" {
 			nativeEnv["KLIP_ATTRIBUTION_"+k] = v
 		}

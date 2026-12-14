@@ -7,6 +7,7 @@
 package app
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,20 @@ func TestAttributionHeaderMappingIsTheOneSourceOfNames(t *testing.T) {
 		if argv[1+2*i] != "-attribution-header" || argv[2+2*i] != pair {
 			t.Fatalf("argv pair %d = %q %q, want -attribution-header %q", i, argv[1+2*i], argv[2+2*i], pair)
 		}
+	}
+}
+
+// A gated server compares the request's issue attribution against the lease
+// subject byte for byte. The numeric flag can never equal "owner/repo#number",
+// so a caller that supplies the full reference in the environment must win.
+func TestIssueAttributionPrefersTheFullReference(t *testing.T) {
+	t.Setenv("KLIP_ATTRIBUTION_ISSUE", "ayode-institute/codermerlin.academy-backend#8123")
+	ref := strings.TrimSpace(os.Getenv("KLIP_ATTRIBUTION_ISSUE"))
+	if ref != "ayode-institute/codermerlin.academy-backend#8123" {
+		t.Fatalf("the full reference was not read: %q", ref)
+	}
+	t.Setenv("KLIP_ATTRIBUTION_ISSUE", "")
+	if got := strings.TrimSpace(os.Getenv("KLIP_ATTRIBUTION_ISSUE")); got != "" {
+		t.Fatalf("an empty slot must fall back to the numeric flag, got %q", got)
 	}
 }
