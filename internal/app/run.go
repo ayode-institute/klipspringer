@@ -191,6 +191,17 @@ func attributionHeaderArgs(argv []string) []string {
 	return argv
 }
 
+// attributionRunValue is the run identity an MCP server verifies: the route run
+// Hartebeest exports as KLIP_ATTRIBUTION_RUN, which is the lease holder's run.
+// The launch's attribution_run_id is the agent run the model gateway records, so
+// it is only the fallback when no route run was exported.
+func attributionRunValue(agentRun string) string {
+	if routeRun := strings.TrimSpace(os.Getenv("KLIP_ATTRIBUTION_RUN")); routeRun != "" {
+		return routeRun
+	}
+	return strings.TrimSpace(agentRun)
+}
+
 // attributionHeaderValues renders the attribution slots as the HTTP headers a
 // protected MCP server verifies. It uses the same mapping as the gateway and the
 // plugin, so an MCP connection carries the identity the lease gate compares with
@@ -845,7 +856,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		// The same connections also carry the route's attribution: a lease gate
 		// compares the lease subject with X-Modelrouter-Issue, and an MCP call does
 		// not pass through the model gateway that would otherwise add it.
-		attribution := attributionHeaderValues(attributionIssue, a.String("attribution_entry_point"), a.String("attribution_work_path"), runID)
+		attribution := attributionHeaderValues(attributionIssue, a.String("attribution_entry_point"), a.String("attribution_work_path"), attributionRunValue(runID))
 		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), attribution, &processes)
 		if mcpErr != nil {
 			return mcpErr
