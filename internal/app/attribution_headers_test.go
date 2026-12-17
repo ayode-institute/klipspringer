@@ -76,3 +76,17 @@ func TestAttributionHeaderValuesUseTheCanonicalNames(t *testing.T) {
 		t.Fatalf("headers = %+v, want exactly the three non-empty slots", got)
 	}
 }
+
+// A lease holder's run is the route run Hartebeest exports. The launch's
+// attribution_run_id is the agent run the model gateway records, so the MCP
+// header must prefer the exported route run and fall back only when it is absent.
+func TestRunAttributionPrefersTheRouteRun(t *testing.T) {
+	t.Setenv("KLIP_ATTRIBUTION_RUN", "20261217T073433Z-2a36224a02284c9f")
+	if got := attributionRunValue("apollo-development-green-supervisor/20261217/080153s353611Z-2396349-agent-feature-reviewer"); got != "20261217T073433Z-2a36224a02284c9f" {
+		t.Fatalf("run = %q, want the route run", got)
+	}
+	t.Setenv("KLIP_ATTRIBUTION_RUN", "")
+	if got := attributionRunValue("apollo-development-green-supervisor/20261217/080153s353611Z-2396349-agent-feature-reviewer"); got != "apollo-development-green-supervisor/20261217/080153s353611Z-2396349-agent-feature-reviewer" {
+		t.Fatalf("run = %q, want the agent run fallback", got)
+	}
+}
