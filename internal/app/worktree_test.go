@@ -162,7 +162,7 @@ func main() {
 			done()
 		}
 	})
-	servers, err := startWorktreeServers(ctx, supervisor, declaration, root, store, os.Environ(), "lease-test-1", &processes)
+	servers, err := startWorktreeServers(ctx, supervisor, declaration, root, store, os.Environ(), "lease-test-1", nil, &processes)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -187,13 +187,40 @@ func main() {
 // Every MCP server connection carries the step's Kudu lease id when the step
 // holds one, so a protected service can verify it without the agent copying it.
 func TestMCPServerConfigCarriesTheLeaseID(t *testing.T) {
-	entry := mcpServerConfig("http://127.0.0.1:1234/mcp", "lease-abc")
+	entry := mcpServerConfig("http://127.0.0.1:1234/mcp", "lease-abc", nil)
 	headers, ok := entry["headers"].(map[string]string)
 	if !ok || headers["X-Kudu-Lease-Id"] != "lease-abc" {
 		t.Fatalf("headers = %+v, want X-Kudu-Lease-Id=lease-abc", entry["headers"])
 	}
-	plain := mcpServerConfig("http://127.0.0.1:1234/mcp", "")
+	plain := mcpServerConfig("http://127.0.0.1:1234/mcp", "", nil)
 	if _, present := plain["headers"]; present {
 		t.Fatalf("a step with no lease sent a lease header: %+v", plain)
+	}
+}
+
+// Every MCP server connection also carries the route's attribution headers: an
+// MCP call does not pass through the model gateway, and a lease gate compares
+// the lease subject with X-Modelrouter-Issue.
+func TestMCPServerConfigCarriesAttributionHeaders(t *testing.T) {
+	entry := mcpServerConfig("http://127.0.0.1:1234/mcp", "lease-abc", map[string]string{
+		"X-Modelrouter-Issue": "ayode-institute/codermerlin.academy-backend#8540",
+		"X-Modelrouter-Run":   "20261217T070507Z-abc",
+	})
+	headers, ok := entry["headers"].(map[string]string)
+	if !ok {
+		t.Fatalf("headers = %+v", entry["headers"])
+	}
+	if headers["X-Kudu-Lease-Id"] != "lease-abc" ||
+		headers["X-Modelrouter-Issue"] != "ayode-institute/codermerlin.academy-backend#8540" ||
+		headers["X-Modelrouter-Run"] != "20261217T070507Z-abc" {
+		t.Fatalf("headers = %+v, want lease, issue and run", headers)
+	}
+	plain := mcpServerConfig("http://127.0.0.1:1234/mcp", "", map[string]string{"X-Modelrouter-Issue": "owner/repo#1"})
+	plainHeaders, ok := plain["headers"].(map[string]string)
+	if !ok || plainHeaders["X-Modelrouter-Issue"] != "owner/repo#1" {
+		t.Fatalf("attribution without a lease was dropped: %+v", plain)
+	}
+	if _, present := plainHeaders["X-Kudu-Lease-Id"]; present {
+		t.Fatalf("a step with no lease sent a lease header: %+v", plainHeaders)
 	}
 }

@@ -191,6 +191,26 @@ func attributionHeaderArgs(argv []string) []string {
 	return argv
 }
 
+// attributionHeaderValues renders the attribution slots as the HTTP headers a
+// protected MCP server verifies. It uses the same mapping as the gateway and the
+// plugin, so an MCP connection carries the identity the lease gate compares with
+// the lease subject, and a header rename cannot leave one side behind.
+func attributionHeaderValues(issue, entryPoint, workPath, run string) map[string]string {
+	values := map[string]string{
+		"issue":       issue,
+		"entry-point": entryPoint,
+		"work-path":   workPath,
+		"run":         run,
+	}
+	headers := make(map[string]string, len(attributionHeaders))
+	for _, header := range attributionHeaders {
+		if value := strings.TrimSpace(values[header[0]]); value != "" {
+			headers[header[1]] = value
+		}
+	}
+	return headers
+}
+
 func Run(ctx context.Context, a cli.Args) (result error) {
 	reviewID, reviewSegmentID, bindingError := reviewBinding(a)
 	if bindingError != nil {
@@ -822,7 +842,11 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		}
 		// Hartebeest exports the segment's lease id to this process (Options.Env);
 		// the protected MCP servers see it as a header, so the agent never carries it.
-		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), &processes)
+		// The same connections also carry the route's attribution: a lease gate
+		// compares the lease subject with X-Modelrouter-Issue, and an MCP call does
+		// not pass through the model gateway that would otherwise add it.
+		attribution := attributionHeaderValues(attributionIssue, a.String("attribution_entry_point"), a.String("attribution_work_path"), runID)
+		servers, mcpErr := startWorktreeServers(ctx, self, declaration, projectDirectory(a), run.Store, mcpEnv, strings.TrimSpace(os.Getenv("KUDU_LEASE_ID")), attribution, &processes)
 		if mcpErr != nil {
 			return mcpErr
 		}

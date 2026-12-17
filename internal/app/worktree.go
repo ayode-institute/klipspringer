@@ -52,7 +52,7 @@ type worktreeDeclaration struct {
 //
 // The declaration is read before opencode starts because an MCP server cannot be
 // added to an agent's turn after it has begun.
-func startWorktreeServers(ctx context.Context, supervisor, declarationPath, project string, store *journal.Store, env []string, leaseID string, processes *[]*process.Process) (map[string]any, error) {
+func startWorktreeServers(ctx context.Context, supervisor, declarationPath, project string, store *journal.Store, env []string, leaseID string, attribution map[string]string, processes *[]*process.Process) (map[string]any, error) {
 	body, err := os.ReadFile(declarationPath)
 	if err != nil {
 		return nil, fmt.Errorf("read the MCP declaration: %w", err)
@@ -68,7 +68,7 @@ func startWorktreeServers(ctx context.Context, supervisor, declarationPath, proj
 		if err != nil {
 			return nil, err
 		}
-		servers[server.Name] = mcpServerConfig(url, leaseID)
+		servers[server.Name] = mcpServerConfig(url, leaseID, attribution)
 		launched = append(launched, launchedServer{Name: server.Name, Path: server.Path, Commit: commit, PID: pid, URL: url})
 	}
 	// The step directory records what it launched, so a reader — Oribi, an
@@ -82,12 +82,23 @@ func startWorktreeServers(ctx context.Context, supervisor, declarationPath, proj
 
 // mcpServerConfig is the opencode entry for one started server. When the step
 // holds a Kudu lease, every server connection carries the lease id as a header:
-// the protected service verifies it and the agent never has to copy it. The id
-// is an identifier, not the lease token; the token stays in Hartebeest.
-func mcpServerConfig(url, leaseID string) map[string]any {
+// the protected service verifies it and the agent never has to copy it. The
+// connection also carries the route's attribution headers: an MCP call does not
+// pass through the model gateway, and a lease gate compares the lease subject
+// with X-Modelrouter-Issue.
+func mcpServerConfig(url, leaseID string, attribution map[string]string) map[string]any {
 	entry := map[string]any{"type": "remote", "url": url}
+	headers := map[string]string{}
 	if lease := strings.TrimSpace(leaseID); lease != "" {
-		entry["headers"] = map[string]string{"X-Kudu-Lease-Id": lease}
+		headers["X-Kudu-Lease-Id"] = lease
+	}
+	for name, value := range attribution {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			headers[name] = trimmed
+		}
+	}
+	if len(headers) > 0 {
+		entry["headers"] = headers
 	}
 	return entry
 }
