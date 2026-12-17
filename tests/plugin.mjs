@@ -5,6 +5,9 @@
 // https://ayode.institute
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import plugin from '../plugin/server.mjs';
 process.env.KLIP_COLLECTOR_URL = 'http://127.0.0.1:1';
 process.env.KLIP_COLLECTOR_TOKEN = 'fixture-collector-token';
@@ -159,3 +162,104 @@ process.env.KLIP_ATTRIBUTION_HEADERS = 'issue=X-Run-Issue,entry-point=X-Run-Entr
 await undeclaredCleanup();
 await attributionCleanup();
 console.log('PASS attribution headers follow the declared mapping, and nothing else is sent');
+
+// Permission asks must have a local answer path. Safe workspace source reads are
+// allowed by the evaluate hook; every remaining ask is recorded, emitted and
+// rejected with a named blocker instead of waiting for an operator that is not
+// present in a route.
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-permission-'));
+  writeFileSync(join(workspace, 'toolchain-pins.env'), 'PIN=fixture\n');
+  writeFileSync(join(workspace, '.env'), 'SECRET=fixture\n');
+  const savedFetch = globalThis.fetch;
+  const savedStepDir = process.env.KLIP_STEP_DIR;
+  const savedStep = process.env.KLIP_STEP;
+  const events = [];
+  const replies = [];
+  let evaluate;
+  const queue = [];
+  const waiters = [];
+  let closed = false;
+  const feed = {
+    push(value) {
+      if (closed) return;
+      if (waiters.length) waiters.shift()({value, done: false});
+      else queue.push(value);
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next() {
+          if (queue.length) return Promise.resolve({value: queue.shift(), done: false});
+          if (closed) return Promise.resolve({done: true});
+          return new Promise(resolve => waiters.push(resolve));
+        },
+        return() {
+          closed = true;
+          while (waiters.length) waiters.shift()({done: true});
+          return Promise.resolve({done: true});
+        },
+      };
+    },
+  };
+  const permissionContext = {
+    location: {directory: workspace},
+    session: {hook: async () => {}},
+    tool: {transform: async callback => callback({
+      list: () => [],
+      update() {},
+      remove() {},
+      add() {},
+    }), hook: async () => {}},
+    shell: {hook: async () => {}},
+    permission: {
+      hook: async (name, callback) => { if (name === 'evaluate') evaluate = callback; },
+      reply: async input => { replies.push(input); },
+    },
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+    event: {subscribe: options => {
+      assert.deepEqual(options, {types: ['permission.asked']});
+      return feed;
+    }},
+  };
+  globalThis.fetch = async (_url, options) => {
+    events.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  process.env.KLIP_STEP_DIR = workspace;
+  process.env.KLIP_STEP = 'plan-reviewed-1';
+  try {
+    const permissionCleanup = await plugin.setup(permissionContext);
+    const safe = {sessionID: 'ses_permission', action: 'read', resources: ['toolchain-pins.env'], effect: 'ask'};
+    await evaluate(safe);
+    assert.equal(safe.effect, 'allow', 'workspace source read is allowed');
+    const secret = {sessionID: 'ses_permission', action: 'read', resources: ['.env'], effect: 'ask'};
+    await evaluate(secret);
+    assert.equal(secret.effect, 'ask', 'protected .env remains an ask');
+
+    feed.push({type: 'permission.asked', data: {
+      id: 'per_fixture', sessionID: 'ses_permission', action: 'read',
+      resources: ['/etc/hosts'], save: [],
+    }});
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(replies.length, 1, 'the ask is answered exactly once');
+    assert.equal(replies[0].sessionID, 'ses_permission');
+    assert.equal(replies[0].requestID, 'per_fixture');
+    assert.equal(replies[0].decision, 'reject');
+    assert.match(replies[0].message, /requires operator approval/);
+    assert.ok(events.some(event => event.kind === 'permission.escalated'));
+    const artifact = JSON.parse(readFileSync(join(workspace, 'permission.json'), 'utf8'));
+    assert.equal(artifact.request.id, 'per_fixture');
+    assert.deepEqual(artifact.request.resources, ['/etc/hosts']);
+    await permissionCleanup();
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedStepDir === undefined) delete process.env.KLIP_STEP_DIR;
+    else process.env.KLIP_STEP_DIR = savedStepDir;
+    if (savedStep === undefined) delete process.env.KLIP_STEP;
+    else process.env.KLIP_STEP = savedStep;
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS permission asks allow workspace reads and reject the rest with a named blocker');
+}
