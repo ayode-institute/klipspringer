@@ -6,7 +6,29 @@
 
 // OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+const PROTECTED_PERMISSION_NAMES = new Set([
+  '.git', '.ssh', '.gnupg', '.aws', '.azure', '.config', '.local', '.claude', '.agents', '.opencode',
+  'opencode.json', 'opencode.jsonc', 'auth.json', 'credentials', 'credentials.json', 'service.json',
+  'service.config.json', '.claude.json',
+]);
+const PROTECTED_PERMISSION_SUFFIXES = ['.db', '.db-wal', '.db-shm', '.pem', '.key'];
+
+// A permission ask is local to the step and has no operator in a route. Match
+// the repository reader's protected-path shape so workspace source files can be
+// read, while real secret material still requires an explicit escalation.
+function protectedPermissionPath(path) {
+  for (const part of path.split(sep)) {
+    const name = part.toLowerCase();
+    if (PROTECTED_PERMISSION_NAMES.has(name)) return true;
+    if (name === '.env' || name.startsWith('.env.')) return true;
+    if (PROTECTED_PERMISSION_SUFFIXES.some(suffix => name.endsWith(suffix))) return true;
+  }
+  return false;
+}
+
 
 export default {
   id: 'klipspringer',
@@ -35,6 +57,28 @@ export default {
       ? {version: 1, mode: 'review', reviewId: reviewID, segmentId: segmentID, callerRequestId}
       : {version: 1, mode: 'unattributed', reason: 'not-supplied'};
     if (!endpoint || !token) throw new Error('Klipspringer collector credentials missing');
+    const workspaceRoot = (() => {
+      const directory = ctx.location?.directory;
+      if (!directory) return null;
+      try { return realpathSync(directory); } catch { return null; }
+    })();
+    // A safe workspace read is the route's own source. Keep protected material
+    // (secrets, keys, git metadata) on the escalation path.
+    function permissionWorkspaceRead(input) {
+      if (!workspaceRoot || input.action !== 'read' || !Array.isArray(input.resources) || input.resources.length === 0) return false;
+      return input.resources.every(resource => {
+        if (typeof resource !== 'string' || !resource) return false;
+        try {
+          const candidate = isAbsolute(resource) ? resource : resolve(workspaceRoot, resource);
+          const real = realpathSync(candidate);
+          const rel = relative(workspaceRoot, real);
+          return Boolean(rel) && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel) && !protectedPermissionPath(rel);
+        } catch {
+          return false;
+        }
+      });
+    }
+
     async function emit(kind, data) {
       const body = JSON.stringify({version: 1, event_id: randomUUID(), kind,
         data: {observedAt: new Date().toISOString(), pid: process.pid,
@@ -228,7 +272,63 @@ export default {
       }
     });
     await ctx.shell.hook('create.before', input => emit('shell.create.before', input));
-    await ctx.permission.hook('evaluate', input => emit('permission.evaluate', input));
+    await ctx.permission.hook('evaluate', async input => {
+      if (input.effect === 'ask' && permissionWorkspaceRead(input)) {
+        input.effect = 'allow';
+        input.message = 'repository source read inside the route workspace';
+      }
+      await emit('permission.evaluate', input);
+    });
+    const permissionStepDir = process.env.KLIP_STEP_DIR || '';
+    const permissionStep = process.env.KLIP_STEP || '';
+    let permissionClosed = false;
+    let permissionIterator = null;
+    async function escalatePermission(event) {
+      const request = event?.data || event;
+      if (!request || typeof request !== 'object' || typeof request.id !== 'string' || !request.id ||
+          typeof request.sessionID !== 'string' || !request.sessionID) return;
+      const action = typeof request.action === 'string' ? request.action : '';
+      const resources = Array.isArray(request.resources) ? request.resources.filter(resource => typeof resource === 'string') : [];
+      const save = Array.isArray(request.save) ? request.save.filter(resource => typeof resource === 'string') : [];
+      const record = {version: 1, at: new Date().toISOString(), step: permissionStep,
+        request: {id: request.id, sessionID: request.sessionID, action, resources, save, source: request.source}};
+      if (permissionStepDir) {
+        try {
+          writeFileSync(permissionStepDir + '/permission.json', JSON.stringify(record, null, 2), {mode: 0o600});
+        } catch (error) {
+          await emit('permission.record.failed', {requestID: request.id, error: String(error?.message || error)}).catch(() => {});
+        }
+      }
+      try {
+        await emit('permission.escalated', {requestID: request.id, action, resources, save, source: request.source});
+      } catch (error) {
+        // A capture failure must not leave the permission pending.
+        console.error('KLIP_PERMISSION_ESCALATION_CAPTURE_FAILURE', String(error?.message || error));
+      }
+      const blocker = 'Permission ' + (action || '(unknown)') + ' on ' + (resources.join(', ') || '(no resources)') +
+        ' requires operator approval; no interactive operator is present. Record this blocker and end the step.';
+      try {
+        await ctx.permission.reply({sessionID: request.sessionID, requestID: request.id, decision: 'reject', message: blocker});
+      } catch (error) {
+        await emit('permission.reply.failed', {requestID: request.id, error: String(error?.message || error)}).catch(() => {});
+      }
+    }
+    const permissionLoop = (async () => {
+      if (!ctx.event || typeof ctx.event.subscribe !== 'function' || !ctx.permission || typeof ctx.permission.reply !== 'function') return;
+      try {
+        const iterable = ctx.event.subscribe({types: ['permission.asked']});
+        permissionIterator = iterable?.[Symbol.asyncIterator]?.();
+        if (!permissionIterator) return;
+        while (!permissionClosed) {
+          const next = await permissionIterator.next();
+          if (next.done || permissionClosed) break;
+          void escalatePermission(next.value).catch(error =>
+            emit('permission.listener.failed', {error: String(error?.message || error)}).catch(() => {}));
+        }
+      } catch (error) {
+        if (!permissionClosed) await emit('permission.listener.failed', {error: String(error?.message || error)}).catch(() => {});
+      }
+    })();
     // Restrict all configured agents (including title/compaction/subagents) to the gateway model.
     await ctx.agent.transform(editor => {
       for (const agent of editor.list()) {
@@ -236,6 +336,13 @@ export default {
       }
     });
     await emit('plugin.ready', {version: '2.4.2', hooks: ['session', 'tool', 'shell', 'permission']});
-    return () => emit('plugin.stopped', {});
+    return async () => {
+      permissionClosed = true;
+      if (permissionIterator && typeof permissionIterator.return === 'function') {
+        try { await permissionIterator.return(); } catch {}
+      }
+      await permissionLoop.catch(() => {});
+      await emit('plugin.stopped', {});
+    };
   }
 };

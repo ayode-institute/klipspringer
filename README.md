@@ -261,6 +261,21 @@ forever. Klipspringer's capture plugin replaces it with one that asks the run's
 The responder has no tools and no authority: plan approval, scope, risk,
 credentials and design choices are escalated, never answered.
 
+## Permission asks
+
+A route has no interactive operator for OpenCode's permission prompt either.
+The capture plugin therefore treats a workspace source read as safe: a `read`
+of a non-protected file inside the route checkout is changed from `ask` to
+`allow` by the `permission.evaluate` hook. Protected paths (`.env`, `.env.*`,
+`.git`, credentials, keys and similar material) are never auto-allowed.
+
+Every permission ask that remains unresolved is recorded in
+`permission.json` in the step directory, emitted as `permission.escalated`, and
+rejected through `permission.reply` with a named blocker. The step then ends;
+there is no interactive wait and no silent pending request. The route responder
+is not a permission authority and is not asked to grant permissions.
+
+
 ## Generic controller launch specification (declaration-only)
 
 `internal/launchspec` defines the client-supplied OpenCode launch contract for the
