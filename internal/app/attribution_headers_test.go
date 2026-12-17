@@ -58,3 +58,21 @@ func TestIssueAttributionPrefersTheFullReference(t *testing.T) {
 		t.Fatalf("an empty slot must fall back to the numeric flag, got %q", got)
 	}
 }
+
+// The MCP connection carries the same attribution slots the gateway and plugin
+// receive, with the mapping's header names. Empty slots are omitted, not sent as
+// empty headers.
+func TestAttributionHeaderValuesUseTheCanonicalNames(t *testing.T) {
+	got := attributionHeaderValues("ayode-institute/codermerlin.academy-backend#8540", "fix/1", "", "20261217T070507Z-abc")
+	if got["X-Modelrouter-Issue"] != "ayode-institute/codermerlin.academy-backend#8540" ||
+		got["X-Modelrouter-Entry-Point"] != "fix/1" ||
+		got["X-Modelrouter-Run"] != "20261217T070507Z-abc" {
+		t.Fatalf("headers = %+v", got)
+	}
+	if _, present := got["X-Modelrouter-Work-Path"]; present {
+		t.Fatalf("an empty slot was sent: %+v", got)
+	}
+	if len(got) != 3 {
+		t.Fatalf("headers = %+v, want exactly the three non-empty slots", got)
+	}
+}
