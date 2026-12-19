@@ -36,6 +36,11 @@ func RunConfigSchema() ([]byte, error) {
 		if len(field.Choices) > 0 {
 			property["enum"] = field.Choices
 		}
+		// A consumer reading the published contract should not have to read the
+		// Go to learn what omitting an option means.
+		if field.Default != nil {
+			property["default"] = field.Default
+		}
 		properties[name] = property
 		if field.Required {
 			required = append(required, name)

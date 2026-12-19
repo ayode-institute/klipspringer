@@ -93,3 +93,40 @@ func difference(left, right map[string]bool) []string {
 	sort.Strings(only)
 	return only
 }
+
+// A consumer reading the published contract must be able to learn what omitting
+// an option means without reading the Go.
+func TestPublishedSchemaCarriesDefaults(t *testing.T) {
+	var document struct {
+		Properties struct {
+			Options struct {
+				Properties map[string]map[string]any `json:"properties"`
+			} `json:"options"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(renderedSchemaForTest(t)), &document); err != nil {
+		t.Fatalf("decode published schema: %v", err)
+	}
+	for name, want := range map[string]any{
+		"provider-id": "blesbok",
+		"opencode":    "opencode",
+		"duration":    float64(0),
+	} {
+		property, ok := document.Properties.Options.Properties[name]
+		if !ok {
+			t.Fatalf("published schema does not declare %q", name)
+		}
+		if got, ok := property["default"]; !ok || got != want {
+			t.Fatalf("%q default = %v (declared=%v), want %v", name, got, ok, want)
+		}
+	}
+}
+
+func renderedSchemaForTest(t *testing.T) string {
+	t.Helper()
+	rendered, err := RunConfigSchema()
+	if err != nil {
+		t.Fatalf("RunConfigSchema: %v", err)
+	}
+	return string(rendered)
+}
