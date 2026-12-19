@@ -15,7 +15,6 @@ import (
 	"github.com/ayode-institute/klipspringer/internal/cli"
 	"github.com/ayode-institute/klipspringer/internal/configuration"
 	"github.com/ayode-institute/klipspringer/internal/guardian"
-	"github.com/ayode-institute/klipspringer/internal/launchspec"
 	"github.com/ayode-institute/klipspringer/owned"
 	"os"
 	"os/signal"
@@ -99,12 +98,6 @@ func mainCode(argv []string) int {
 		value, e = configuration.ReadReferenceFile(ctx, a.String("reference"))
 		if e == nil {
 			e = json.NewEncoder(os.Stdout).Encode(value)
-		}
-	case "validate-launch-spec":
-		var resolved *launchspec.Resolved
-		resolved, e = launchspec.ValidateFile(a.String("file"))
-		if e == nil {
-			e = json.NewEncoder(os.Stdout).Encode(resolved.Summary())
 		}
 	case "prepare-coordinator":
 		e = app.Prepare(ctx, a)

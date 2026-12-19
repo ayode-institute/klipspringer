@@ -276,36 +276,6 @@ there is no interactive wait and no silent pending request. The route responder
 is not a permission authority and is not asked to grant permissions.
 
 
-## Generic controller launch specification (declaration-only)
-
-`internal/launchspec` defines the client-supplied OpenCode launch contract for the
-generic controller. The client prepares the working directory; Klipspringer does
-not clone, check out, reset or clean it. Repository URL and branch are optional
-provenance, not a source of truth, and no exact commit or clean worktree is
-required.
-
-**The contract is declaration-only.** Klipspringer validates and records the
-declared grants; the runtime does not enforce them at the process boundary
-today, and no readiness, evidence or result may claim that a grant was enforced.
-Enforcement is deferred.
-
-The specification is default-deny for `read`, `write`, `execute` and network. A
-write grant also grants read for the same path; a read grant never grants
-execute. Directory grants are recursive and symlinks are resolved. Network
-access is separately default-deny and requires explicit host, port and protocol
-declarations; the controller's loopback Blesbok endpoint is internal and is not a
-client grant. Tools must already be executable, and credentials are opaque
-environment variable names whose values are never stored in the specification.
-
-Validate one without starting a process:
-
-```sh
-klipspringer validate-launch-spec --file /absolute/launch.json
-```
-
-It prints the resolved paths, network grants, tool names, environment names and a
-digest. It never prints instruction text or a credential value.
-
 ## Architecture and process ownership
 
 ```text
