@@ -507,7 +507,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			gatewayEnv[name] = v
 		}
 	}
-	resolved, e := command(ctx, gatewayEnv, a.String("blesbok"), "-config", configPath, "-resolve-choice", "-role", role, "-format", "json")
+	resolved, e := commandRetryingClaim(ctx, gatewayEnv, a.String("blesbok"), "-config", configPath, "-resolve-choice", "-role", role, "-format", "json")
 	if e != nil {
 		return e
 	}
