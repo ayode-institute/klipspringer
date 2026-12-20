@@ -132,12 +132,60 @@ func command(ctx context.Context, env map[string]string, argv ...string) ([]byte
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
 	if e := cmd.Run(); e != nil {
-		return nil, fmt.Errorf("required runtime command failed: %w", e)
+		return nil, fmt.Errorf("required runtime command failed: %w%s", e, stderrDetail(stderr))
 	}
 	if stdout.exceeded || stderr.exceeded {
 		return nil, fmt.Errorf("required runtime command output exceeds bounded limit")
 	}
 	return stdout.Bytes(), nil
+}
+
+// stderrTail bounds and flattens the captured stderr for an error. The child's
+// last words are the reason a required command failed — a refused live claim is
+// one line on stderr — so they travel with the error instead of being discarded
+// with the exit status.
+func stderrTail(raw []byte) string {
+	const limit = 2000
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return ""
+	}
+	if len(text) > limit {
+		text = "…" + text[len(text)-limit:]
+	}
+	text = strings.ReplaceAll(text, "\r", "")
+	return strings.ReplaceAll(text, "\n", " | ")
+}
+
+func stderrDetail(stderr boundedOutput) string {
+	if text := stderrTail(stderr.Bytes()); text != "" {
+		return ": stderr: " + text
+	}
+	return " (no stderr captured)"
+}
+
+// commandRetryingClaim runs a required command and retries while the gateway's
+// leaf claim is refused. Consecutive steps run back to back: the previous
+// gateway may still be draining when the next step's bootstrap command runs,
+// and a claim refusal there is a race with a process that is already exiting,
+// not a conflict with a live one. Any other failure, and a claim still refused
+// when the wait is spent, is returned unchanged.
+func commandRetryingClaim(ctx context.Context, env map[string]string, argv ...string) ([]byte, error) {
+	deadline := time.Now().Add(gatewayClaimWait)
+	for {
+		out, err := command(ctx, env, argv...)
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil || !claimRefused([]byte(err.Error())) || time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 func waitFor(ctx context.Context, processes []*process.Process, fn func(context.Context) (any, bool, error)) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
