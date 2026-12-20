@@ -31,3 +31,21 @@ Preserve checked writes, stable identifiers, redaction before persistence,
 exact instruction inventory, process identities and ownership boundaries.
 Never hide a capture gap or acknowledge an uncommitted journal write.
 Old capture formats are outside this implementation: leave them untouched.
+
+## Workflow
+
+Every change travels the same five steps: plan, plan review, implement, review,
+merge. The normative description is [.agents/workflow.md](.agents/workflow.md);
+the state machine is [.agents/machine.json](.agents/machine.json); this
+repository's layout, commands and prerequisites are
+[.agents/repository.md](.agents/repository.md).
+
+- A plan names its files, its proof and its non-goals. A plan that cannot name
+  its proof is refused.
+- `make check` green is the floor, not the proof: a behaviour change needs a test
+  that fails without it.
+- A review verdict is `approve`, `request_changes` or `blocked`, bound to a
+  commit. A green check proves no behaviour.
+- Only a reviewed, approved commit is merged to `main`. Never force-push `main`.
+- Identity is the operator's own: `git` and `gh` resolve it. Never commit a
+  token, a username or a credential.
