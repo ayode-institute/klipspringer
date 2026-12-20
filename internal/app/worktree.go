@@ -9,6 +9,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -259,9 +260,30 @@ func gitLine(ctx context.Context, dir string, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	output, err := command.Output()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w%s", err, commandDetail(err))
 	}
 	return strings.TrimSpace(string(output)), nil
+}
+
+// commandDetail is a failed child's own words. Output() keeps the child's stderr
+// on the ExitError, and a git query that fails because the directory is not a
+// repository says so there; returning the exit status alone hides the reason
+// from the step's launch log and the route's permanent ledger.
+func commandDetail(err error) string {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return ""
+	}
+	const limit = 2000
+	text := strings.TrimSpace(string(exit.Stderr))
+	if text == "" {
+		return ""
+	}
+	if len(text) > limit {
+		text = "…" + text[len(text)-limit:]
+	}
+	text = strings.ReplaceAll(text, "\r", "")
+	return ": " + strings.ReplaceAll(text, "\n", " | ")
 }
 
 // freeLoopbackPort reserves one free loopback port for a server.

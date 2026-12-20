@@ -224,3 +224,15 @@ func TestMCPServerConfigCarriesAttributionHeaders(t *testing.T) {
 		t.Fatalf("a step with no lease sent a lease header: %+v", plainHeaders)
 	}
 }
+
+// A git query's failure is its stderr. Returning the exit status alone hides
+// the reason from the step's launch log and the route's permanent ledger.
+func TestGitLineCarriesGitStderr(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available")
+	}
+	_, err := gitLine(context.Background(), t.TempDir(), "status", "--porcelain")
+	if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("the git failure discarded stderr: %v", err)
+	}
+}
