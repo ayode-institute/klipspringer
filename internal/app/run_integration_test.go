@@ -33,18 +33,26 @@ import (
 )
 
 func TestRealOwnedRuntimeCapturesAndDrains(t *testing.T) {
-	testRealOwnedRuntimeCapturesAndDrains(t, false, false)
+	testRealOwnedRuntimeCapturesAndDrains(t, false, false, false)
 }
 
 func TestRealJSONConfigurationCapturesAndDrains(t *testing.T) {
-	testRealOwnedRuntimeCapturesAndDrains(t, true, false)
+	testRealOwnedRuntimeCapturesAndDrains(t, true, false, false)
 }
 
 func TestRealStorageV2CapturesAndDrains(t *testing.T) {
-	testRealOwnedRuntimeCapturesAndDrains(t, false, true)
+	testRealOwnedRuntimeCapturesAndDrains(t, false, true, false)
 }
 
-func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2 bool) {
+// The real launch must carry Hartebeest's question callback into OpenCode. The
+// plugin tests prove the callback works when the environment is present; this
+// test proves the runtime actually puts it there, rather than only in the
+// Blesbok gateway or in a unit-test map.
+func TestRealRuntimeReceivesLauncherEnvironment(t *testing.T) {
+	testRealOwnedRuntimeCapturesAndDrains(t, false, false, true)
+}
+
+func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2, launcherEnv bool) {
 	binary, blesbok, native := os.Getenv("KLIP_BINARY"), os.Getenv("BLESBOK"), os.Getenv("OPENCODE")
 	if binary == "" || blesbok == "" || native == "" {
 		t.Skip("requires compiled Go supervisor and real dependencies")
@@ -175,6 +183,17 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2 b
 		cmd.Args = []string{binary, "run", "--run-config", filepath.Join(root, "run.json")}
 	}
 	cmd.Env = append(os.Environ(), "FIXTURE_API_KEY=unit-secret-2468", "KLIP_OPENCODE_PASSWORD=fixture-password-2468", "QWEN_CODE_MAX_OUTPUT_TOKENS=2468")
+	launcherFacts := map[string]string{}
+	if launcherEnv {
+		launcherFacts = map[string]string{
+			"KLIP_HARTEBEEST_SOCKET":   filepath.Join(root, "question.sock"),
+			"KLIP_HARTEBEEST_TOKEN":    "fixture-callback-token",
+			"KLIP_QUESTION_TIMEOUT_MS": "330000",
+		}
+		for name, value := range launcherFacts {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
 	cmd.Stdout = log
 	cmd.Stderr = log
 	startTime := time.Now()
@@ -255,6 +274,25 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2 b
 	}
 	if ready == nil {
 		fail("readiness absent", nil)
+	}
+	if launcherEnv {
+		opencode, ok := ready["opencode"].(map[string]any)
+		if !ok {
+			fail("OpenCode identity absent from readiness", nil)
+		}
+		pid, ok := opencode["pid"].(float64)
+		if !ok || pid <= 0 {
+			fail("OpenCode pid absent from readiness", nil)
+		}
+		environment, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", int(pid)))
+		if err != nil {
+			fail("OpenCode environment unavailable", err)
+		}
+		for name, want := range launcherFacts {
+			if !strings.Contains(string(environment), name+"="+want) {
+				t.Fatalf("OpenCode did not receive %s", name)
+			}
+		}
 	}
 	refWire, err := json.Marshal(ready["configuration"])
 	var ref configuration.Reference

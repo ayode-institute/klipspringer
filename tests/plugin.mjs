@@ -265,16 +265,21 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
   console.log('PASS permission asks allow workspace reads and reject the rest with a named blocker');
 }
 
-// A question with no arbiter callback is a hard escalation: the plugin writes
-// question.json with one correlation, writes escalation.json with the same
-// correlation, interrupts the session, and refuses a re-ask locally.
-{
+// A question whose control environment is incomplete is a hard escalation: the
+// plugin writes question.json with one correlation, writes escalation.json with
+// the same correlation, interrupts the session, and refuses a re-ask locally.
+// The reason names the missing callback part rather than claiming no arbiter is
+// configured; the configuration can be complete while the runtime env is not.
+async function runQuestionEscalationCase({socketPath, token, reason, label}) {
   const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-escalation-'));
   const savedFetch = globalThis.fetch;
   const savedStepDir = process.env.KLIP_STEP_DIR;
   const savedStep = process.env.KLIP_STEP;
   const savedSocket = process.env.KLIP_HARTEBEEST_SOCKET;
   const savedToken = process.env.KLIP_HARTEBEEST_TOKEN;
+  const savedDisabled = process.env.KLIP_QUESTION_DISABLED;
+  const savedArbiter = process.env.KLIP_ARBITER;
+  const savedReadPaths = process.env.KLIP_ARBITER_READ_PATHS;
   const events = [];
   const interrupts = [];
   let added;
@@ -299,8 +304,13 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
   };
   process.env.KLIP_STEP_DIR = workspace;
   process.env.KLIP_STEP = 'planned-1';
-  delete process.env.KLIP_HARTEBEEST_SOCKET;
-  delete process.env.KLIP_HARTEBEEST_TOKEN;
+  delete process.env.KLIP_QUESTION_DISABLED;
+  delete process.env.KLIP_ARBITER;
+  delete process.env.KLIP_ARBITER_READ_PATHS;
+  if (socketPath === undefined) delete process.env.KLIP_HARTEBEEST_SOCKET;
+  else process.env.KLIP_HARTEBEEST_SOCKET = socketPath;
+  if (token === undefined) delete process.env.KLIP_HARTEBEEST_TOKEN;
+  else process.env.KLIP_HARTEBEEST_TOKEN = token;
   try {
     const cleanup = await plugin.setup(escalationContext);
     assert.ok(added, 'the question tool was installed');
@@ -319,7 +329,7 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     assert.equal(record.step, 'planned-1');
     assert.equal(record.question, 'Which approach should the route take?');
     assert.equal(record.decision, 'escalate');
-    assert.match(record.reason, /no arbiter is configured/);
+    assert.match(record.reason, reason);
     assert.equal(record.owner, 'human:operator');
 
     const second = await added.execute(
@@ -339,10 +349,35 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     else process.env.KLIP_HARTEBEEST_SOCKET = savedSocket;
     if (savedToken === undefined) delete process.env.KLIP_HARTEBEEST_TOKEN;
     else process.env.KLIP_HARTEBEEST_TOKEN = savedToken;
+    if (savedDisabled === undefined) delete process.env.KLIP_QUESTION_DISABLED;
+    else process.env.KLIP_QUESTION_DISABLED = savedDisabled;
+    if (savedArbiter === undefined) delete process.env.KLIP_ARBITER;
+    else process.env.KLIP_ARBITER = savedArbiter;
+    if (savedReadPaths === undefined) delete process.env.KLIP_ARBITER_READ_PATHS;
+    else process.env.KLIP_ARBITER_READ_PATHS = savedReadPaths;
     rmSync(workspace, {recursive: true, force: true});
   }
-  console.log('PASS a question without an arbiter writes one correlated escalation, interrupts, and refuses a re-ask');
+  console.log(`PASS ${label}`);
 }
+
+await runQuestionEscalationCase({
+  socketPath: undefined,
+  token: undefined,
+  reason: /no question callback is attached to this step/,
+  label: 'a question without a callback writes one correlated escalation, interrupts, and refuses a re-ask',
+});
+await runQuestionEscalationCase({
+  socketPath: join(tmpdir(), 'missing-hartebeest.sock'),
+  token: undefined,
+  reason: /the question callback token is missing/,
+  label: 'a question with a socket but no token names the missing token',
+});
+await runQuestionEscalationCase({
+  socketPath: undefined,
+  token: 'fixture-callback-token',
+  reason: /the question callback socket is missing/,
+  label: 'a question with a token but no socket names the missing socket',
+});
 
 // A question answered by Hartebeest's callback returns the arbiter answer and
 // records the same correlation in question.json and query.response.json.
