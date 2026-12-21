@@ -139,7 +139,7 @@ export default {
         const name = part.toLowerCase();
         if (name === '.env' || name.startsWith('.env.')) return true;
         if (name.endsWith('.pem') || name.endsWith('.key')) return true;
-        if (PROTECTED_PERMISSION_NAMES.has(name) && name !== '.agents') return true;
+        if (PROTECTED_PERMISSION_NAMES.has(name)) return true;
       }
       return false;
     }
