@@ -234,7 +234,7 @@ func evidenceText(stepDir string) string {
 	if err != nil {
 		return "(unreadable)"
 	}
-	skip := map[string]bool{"question.json": true, "query.response.json": true, "launch.json": true, "launch.log": true, "ready.json": true, "prompt.txt": true, "klipspringer": true}
+	skip := map[string]bool{"question.json": true, "query.response.json": true, "escalation.json": true, "launch.json": true, "launch.log": true, "ready.json": true, "prompt.txt": true, "klipspringer": true}
 	var parts []string
 	for _, entry := range entries {
 		if entry.IsDir() || skip[entry.Name()] || len(parts) >= responderEvidenceFiles {

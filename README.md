@@ -281,9 +281,21 @@ forever. Klipspringer's capture plugin replaces it with one that asks the run's
 - Klipspringer assembles the step brief, the route, the planning receipt, the
   run journal's completed decisions and the evidence beside the step, makes one
   bounded gateway completion and writes `query.response.json`;
-- the responder answers from that record, or returns `escalate` / `stop`. A
-  refusal is returned to the model as the instruction to record the blocker and
-  end the step; there is no re-ask.
+- an answer is returned to the model; an `escalate` / `stop` decision is a
+  refusal, and the plugin writes the versioned `escalation.json` record in the
+  step directory:
+
+  ```json
+  {"version": 1, "correlationId": "…", "step": "planned-1", "at": "…",
+   "question": "…", "decision": "escalate", "reason": "…",
+   "owner": "human:…", "response": {}}
+  ```
+
+- the plugin then interrupts the session with `session.interrupt({resume:false})`.
+  The step stops; it does not continue and ask again. A second question after a
+  refusal is refused locally, without another responder call.
+- `escalation.json` is the contract Hartebeest consumes. `question.json` and
+  `query.response.json` remain Klipspringer's private step records.
 
 The responder has no tools and no authority: plan approval, scope, risk,
 credentials and design choices are escalated, never answered.

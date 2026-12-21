@@ -6,8 +6,8 @@
 
 // OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
-import { realpathSync, writeFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const PROTECTED_PERMISSION_NAMES = new Set([
   '.git', '.ssh', '.gnupg', '.aws', '.azure', '.config', '.local', '.claude', '.agents', '.opencode',
@@ -46,6 +46,7 @@ export default {
       })
       .filter(([slot, header]) => slot && header);
     const attributionVariable = slot => 'KLIP_ATTRIBUTION_' + slot.toUpperCase().replaceAll('-', '_');
+    let questionRefused = false;
     const endpoint = process.env.KLIP_COLLECTOR_URL;
     const token = process.env.KLIP_COLLECTOR_TOKEN;
     // The supervisor validates these with the shared registry contract. Freeze
@@ -207,38 +208,91 @@ export default {
       }
 
       // The built-in question tool waits for an interactive operator that does
-      // not exist in a route. Replace it with one that asks the route responder
-      // and returns its answer (or a refusal that ends the step).
+      // not exist in a route. Replace it with one that asks the route responder.
+      // On refusal it writes the versioned escalation record and interrupts the
+      // session: the step must stop, not continue and ask again.
       editor.remove('question');
       editor.add({
         name: 'question',
         options: {codemode: false, permission: 'read'},
-        description: 'Ask the route query responder. It answers from the run record, or refuses and tells you to end the step for disposition.',
+        description: 'Ask the route query responder. It answers from the run record, or refuses; a refusal stops the step and is recorded as an escalation.',
         input: {type: 'object', properties: {questions: {type: 'array', items: {type: 'object', properties: {header: {type: 'string'}, question: {type: 'string'}, options: {type: 'array', items: {type: 'object'}}}, required: ['question'], additionalProperties: true}}}, required: ['questions'], additionalProperties: false},
-        execute: async input => {
+        execute: async (input, toolContext) => {
+          if (questionRefused) {
+            return {content: 'The route responder already refused this step; do not re-ask. End the step.', metadata: {decision: 'escalate'}};
+          }
           const stepDir = process.env.KLIP_STEP_DIR || '';
+          const step = process.env.KLIP_STEP || '';
           const at = new Date().toISOString();
+          const question = (input.questions || []).map(item => item?.question).filter(Boolean).join('\n') || '(question)';
           try {
-            if (stepDir) writeFileSync(stepDir + '/question.json', JSON.stringify({version: 1, at, step: process.env.KLIP_STEP || '', question: input}, null, 2));
+            if (stepDir) writeFileSync(join(stepDir, 'question.json'), JSON.stringify({version: 1, at, step, question: input}, null, 2));
           } catch (error) {
             return {content: 'The route responder could not record the question (' + String(error?.message || error) + '). Record the blocker and end the step.', metadata: {decision: 'unavailable'}};
           }
+          const recordEscalation = (decision, data) => {
+            if (!stepDir) return '';
+            const record = {
+              version: 1,
+              correlationId: randomUUID(),
+              step,
+              at: new Date().toISOString(),
+              question,
+              decision,
+              reason: String(data?.reason || ''),
+              owner: String(data?.owner || ''),
+              response: data || {},
+            };
+            const target = join(stepDir, 'escalation.json');
+            const temporary = target + '.tmp-' + randomUUID();
+            writeFileSync(temporary, JSON.stringify(record, null, 2), {mode: 0o600});
+            renameSync(temporary, target);
+            return record.correlationId;
+          };
+          const stopStep = async () => {
+            if (!toolContext?.sessionID || typeof ctx.session?.interrupt !== 'function') return;
+            try {
+              await ctx.session.interrupt({sessionID: toolContext.sessionID, resume: false});
+            } catch (error) {
+              await emit('escalation.interrupt.failed', {error: String(error?.message || error)}).catch(() => {});
+            }
+          };
           const url = process.env.KLIP_RESPOND_URL;
           const token = process.env.KLIP_RESPOND_TOKEN;
           if (!url || !token) {
-            return {content: 'The route responder is not configured. Record the blocker and end the step for disposition.', metadata: {decision: 'unavailable'}};
+            questionRefused = true;
+            let correlationId = '';
+            try { correlationId = recordEscalation('unavailable', {reason: 'route responder not configured', owner: ''}); } catch {}
+            await emit('escalation.recorded', {decision: 'unavailable', correlationId}).catch(() => {});
+            await stopStep();
+            return {content: 'The route responder is not configured. The step is stopped for disposition.', metadata: {decision: 'unavailable', correlationId}};
           }
           const timeout = Number(process.env.KLIP_RESPOND_TIMEOUT_MS || '120000');
           try {
-            const response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'authorization': 'Bearer ' + token}, body: JSON.stringify({step: process.env.KLIP_STEP || '', question: input}), signal: AbortSignal.timeout(timeout)});
+            const response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'authorization': 'Bearer ' + token}, body: JSON.stringify({step, question: input}), signal: AbortSignal.timeout(timeout)});
             if (!response.ok) throw new Error('responder HTTP ' + response.status);
             const data = await response.json();
             if (data.decision === 'answer' && data.answer) {
               return {content: data.answer, metadata: {decision: 'answer', artifacts: data.artifacts || []}};
             }
-            return {content: 'No answer: ' + (data.reason || data.decision || 'escalated') + '. Record the blocker and end the step for disposition.', metadata: {decision: data.decision || 'escalate'}};
+            questionRefused = true;
+            const decision = data.decision === 'stop' ? 'stop' : 'escalate';
+            let correlationId = '';
+            try { correlationId = recordEscalation(decision, data); } catch (error) {
+              await emit('escalation.record.failed', {error: String(error?.message || error)}).catch(() => {});
+            }
+            await emit('escalation.recorded', {decision, correlationId}).catch(() => {});
+            await stopStep();
+            return {content: 'No answer: ' + (data.reason || data.decision || 'escalated') + '. The step is stopped for disposition.', metadata: {decision, correlationId}};
           } catch (error) {
-            return {content: 'The route responder did not answer (' + String(error?.message || error) + '). Record the blocker and end the step; do not re-ask.', metadata: {decision: 'unavailable'}};
+            questionRefused = true;
+            let correlationId = '';
+            try { correlationId = recordEscalation('unavailable', {reason: 'route responder did not answer: ' + String(error?.message || error), owner: ''}); } catch (recordError) {
+              await emit('escalation.record.failed', {error: String(recordError?.message || recordError)}).catch(() => {});
+            }
+            await emit('escalation.recorded', {decision: 'unavailable', correlationId}).catch(() => {});
+            await stopStep();
+            return {content: 'The route responder did not answer (' + String(error?.message || error) + '). The step is stopped; do not re-ask.', metadata: {decision: 'unavailable', correlationId}};
           }
         },
       });
