@@ -281,7 +281,10 @@ question to Hartebeest's **question callback**:
 - when Hartebeest passed a callback socket (`KLIP_HARTEBEEST_SOCKET` and
   `KLIP_HARTEBEEST_TOKEN`), the plugin POSTs `{step, correlationId, question}` to
   `/question` on that Unix socket. Hartebeest starts a one-shot arbiter
-  Klipspringer instance for the question and returns its decision;
+  Klipspringer instance for the question and returns its decision. Klipspringer
+  injects those names, and `KLIP_QUESTION_TIMEOUT_MS`, into the agent runtime
+  after the step's child environment, so a route declaration cannot override
+  the callback;
 - an `answer` is written to `query.response.json` with the same correlation and
   returned to the model. The step continues;
 - an `escalate` / `stop` decision, or a missing/unavailable arbiter, is a refusal:
@@ -297,14 +300,18 @@ question to Hartebeest's **question callback**:
 - the plugin then interrupts the session with `session.interrupt({resume:false})`.
   The step stops; it does not continue and ask again. A second question after a
   refusal is refused locally, without another callback.
-- with no callback socket, the question escalates directly; there is no in-step
-  model responder. `escalation.json` is the contract Hartebeest consumes.
-  `question.json` and `query.response.json` remain Klipspringer's step records.
+- with no callback, or with only part of the callback pair, the question
+  escalates directly; there is no in-step model responder. The escalation
+  reason names the missing socket, token or callback. `escalation.json` is the
+  contract Hartebeest consumes. `question.json` and `query.response.json` remain
+  Klipspringer's step records.
 
 The arbiter is a separate, read-only Klipspringer instance launched by
 Hartebeest. It sets `KLIP_ARBITER=1`, disables the question tool with
 `KLIP_QUESTION_DISABLED=1`, and lists its readable run/evidence trees in
-`KLIP_ARBITER_READ_PATHS`. It may read those trees and the route checkout; it
+`KLIP_ARBITER_READ_PATHS`. Klipspringer injects those facts into the arbiter's
+agent runtime after the step's child environment, so a route declaration cannot
+turn off the confinement. It may read those trees and the route checkout; it
 cannot write, edit, run shell commands, ask questions, or use MCP servers. The
 arbiter has no owner authority: plan approval, scope, risk, credentials and
 design choices are escalated, never answered.

@@ -60,6 +60,7 @@ func Explain(args cli.Args) ([]EnvRow, error) {
 	}); err != nil {
 		return nil, err
 	}
+	injectLauncherEnvironment(env, os.Getenv)
 	policy := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		policy[entry.Name] = true

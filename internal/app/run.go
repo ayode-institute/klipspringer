@@ -893,6 +893,12 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if _, e = run.Store.Emit("opencode.config", v, "opencode.config"); e != nil {
 		return e
 	}
+	// Hartebeest's question callback and the arbiter's read-only markers are
+	// launch facts too. They arrive on this process, not in the step's child
+	// environment; inject them only into the agent runtime, after the step
+	// declarations and after the gateway environment was copied, so a route
+	// cannot shadow the callback and Blesbok does not receive the read paths.
+	injectLauncherEnvironment(nativeEnv, os.Getenv)
 	native, e := process.Start(self, "opencode", []string{a.String("opencode"), "serve", "--hostname", "127.0.0.1", "--port", "0"}, envList(nativeEnv), workspace, run.Store)
 	if e != nil {
 		return e
@@ -1161,6 +1167,33 @@ func mcpEnvironment(childEntries []childEnvironmentEntry, tokens map[string]stri
 func injectLeaseEnvironment(env map[string]string, getenv func(string) string) {
 	for _, name := range []string{"KUDU_LEASE_ID", "SASSABY_ROOT", "KUDU_LEASE_GATE"} {
 		if value := strings.TrimSpace(getenv(name)); value != "" {
+			env[name] = value
+		}
+	}
+}
+
+// launcherEnvironment is the closed set of Hartebeest control facts the agent
+// runtime must see. The callback pair is the route's only path to the arbiter;
+// the arbiter flags are the plugin's only runtime enforcement of the arbiter's
+// read-only contract. They are launch facts, not route data: a step declaration
+// cannot supply or override them. Keep this list closed; launcher secrets and
+// unrelated variables do not belong here.
+var launcherEnvironment = []string{
+	"KLIP_HARTEBEEST_SOCKET",
+	"KLIP_HARTEBEEST_TOKEN",
+	"KLIP_QUESTION_TIMEOUT_MS",
+	"KLIP_ARBITER",
+	"KLIP_QUESTION_DISABLED",
+	"KLIP_ARBITER_READ_PATHS",
+}
+
+// injectLauncherEnvironment copies the closed launcher facts into the agent's
+// environment after the step's declarations have been applied. A value the
+// launcher does not set is left unset rather than invented: a route without a
+// question callback escalates, and a non-arbiter launch is not made an arbiter.
+func injectLauncherEnvironment(env map[string]string, getenv func(string) string) {
+	for _, name := range launcherEnvironment {
+		if value := getenv(name); value != "" {
 			env[name] = value
 		}
 	}

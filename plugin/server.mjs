@@ -350,8 +350,14 @@ export default {
             };
             const socketPath = process.env.KLIP_HARTEBEEST_SOCKET || '';
             const callbackToken = process.env.KLIP_HARTEBEEST_TOKEN || '';
-            if (!socketPath || !callbackToken) {
-              return unavailable('no arbiter is configured for this route');
+            if (!socketPath && !callbackToken) {
+              return unavailable('no question callback is attached to this step');
+            }
+            if (!socketPath) {
+              return unavailable('the question callback socket is missing');
+            }
+            if (!callbackToken) {
+              return unavailable('the question callback token is missing');
             }
             const timeout = Number(process.env.KLIP_QUESTION_TIMEOUT_MS || '330000');
             try {
