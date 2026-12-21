@@ -263,3 +263,86 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
   }
   console.log('PASS permission asks allow workspace reads and reject the rest with a named blocker');
 }
+
+// A refused question is a hard, structured escalation: the plugin writes
+// escalation.json, interrupts the session, and refuses a re-ask without a
+// second responder call.
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-escalation-'));
+  const savedFetch = globalThis.fetch;
+  const savedStepDir = process.env.KLIP_STEP_DIR;
+  const savedStep = process.env.KLIP_STEP;
+  const savedRespondUrl = process.env.KLIP_RESPOND_URL;
+  const savedRespondToken = process.env.KLIP_RESPOND_TOKEN;
+  const events = [];
+  const interrupts = [];
+  let responderCalls = 0;
+  let added;
+  const escalationContext = {
+    location: {directory: workspace},
+    session: {hook: async () => {}, interrupt: async input => { interrupts.push(input); }},
+    tool: {transform: async callback => callback({
+      list: () => [],
+      update() {},
+      remove() {},
+      add(tool) { added = tool; },
+    }), hook: async () => {}},
+    shell: {hook: async () => {}},
+    permission: {hook: async () => {}, reply: async () => {}},
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  };
+  globalThis.fetch = async (url, options) => {
+    if (String(url) === 'http://responder.invalid/respond') {
+      responderCalls++;
+      return {ok: true, json: async () => ({decision: 'escalate', reason: 'the record does not settle it', owner: 'human:operator'})};
+    }
+    events.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  process.env.KLIP_STEP_DIR = workspace;
+  process.env.KLIP_STEP = 'planned-1';
+  process.env.KLIP_RESPOND_URL = 'http://responder.invalid/respond';
+  process.env.KLIP_RESPOND_TOKEN = 'fixture-responder-token';
+  try {
+    const cleanup = await plugin.setup(escalationContext);
+    assert.ok(added, 'the question tool was installed');
+    const first = await added.execute(
+      {questions: [{question: 'Which approach should the route take?'}]},
+      {sessionID: 'ses_escalation'},
+    );
+    assert.equal(interrupts.length, 1, 'a refusal interrupts the session');
+    assert.deepEqual(interrupts[0], {sessionID: 'ses_escalation', resume: false});
+    assert.match(first.content, /step is stopped/);
+    const record = JSON.parse(readFileSync(join(workspace, 'escalation.json'), 'utf8'));
+    assert.equal(record.version, 1);
+    assert.ok(record.correlationId);
+    assert.equal(record.step, 'planned-1');
+    assert.equal(record.question, 'Which approach should the route take?');
+    assert.equal(record.decision, 'escalate');
+    assert.equal(record.reason, 'the record does not settle it');
+    assert.equal(record.owner, 'human:operator');
+
+    const second = await added.execute(
+      {questions: [{question: 'Which approach should the route take?'}]},
+      {sessionID: 'ses_escalation'},
+    );
+    assert.equal(responderCalls, 1, 'a re-ask must not reach the responder');
+    assert.equal(interrupts.length, 1, 'a re-ask must not interrupt twice');
+    assert.match(second.content, /already refused/);
+    await cleanup();
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedStepDir === undefined) delete process.env.KLIP_STEP_DIR;
+    else process.env.KLIP_STEP_DIR = savedStepDir;
+    if (savedStep === undefined) delete process.env.KLIP_STEP;
+    else process.env.KLIP_STEP = savedStep;
+    if (savedRespondUrl === undefined) delete process.env.KLIP_RESPOND_URL;
+    else process.env.KLIP_RESPOND_URL = savedRespondUrl;
+    if (savedRespondToken === undefined) delete process.env.KLIP_RESPOND_TOKEN;
+    else process.env.KLIP_RESPOND_TOKEN = savedRespondToken;
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS a refused question writes escalation.json, interrupts the session, and refuses a re-ask');
+}
