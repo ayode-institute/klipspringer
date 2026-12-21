@@ -5,6 +5,7 @@
 // https://ayode.institute
 
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -264,19 +265,18 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
   console.log('PASS permission asks allow workspace reads and reject the rest with a named blocker');
 }
 
-// A refused question is a hard, structured escalation: the plugin writes
-// escalation.json, interrupts the session, and refuses a re-ask without a
-// second responder call.
+// A question with no arbiter callback is a hard escalation: the plugin writes
+// question.json with one correlation, writes escalation.json with the same
+// correlation, interrupts the session, and refuses a re-ask locally.
 {
   const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-escalation-'));
   const savedFetch = globalThis.fetch;
   const savedStepDir = process.env.KLIP_STEP_DIR;
   const savedStep = process.env.KLIP_STEP;
-  const savedRespondUrl = process.env.KLIP_RESPOND_URL;
-  const savedRespondToken = process.env.KLIP_RESPOND_TOKEN;
+  const savedSocket = process.env.KLIP_HARTEBEEST_SOCKET;
+  const savedToken = process.env.KLIP_HARTEBEEST_TOKEN;
   const events = [];
   const interrupts = [];
-  let responderCalls = 0;
   let added;
   const escalationContext = {
     location: {directory: workspace},
@@ -293,18 +293,14 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     agent: {transform: async callback => callback({list: () => [], update() {}})},
     provider: {transform: async callback => callback({list: () => [], remove() {}})},
   };
-  globalThis.fetch = async (url, options) => {
-    if (String(url) === 'http://responder.invalid/respond') {
-      responderCalls++;
-      return {ok: true, json: async () => ({decision: 'escalate', reason: 'the record does not settle it', owner: 'human:operator'})};
-    }
+  globalThis.fetch = async (_url, options) => {
     events.push(JSON.parse(options.body));
     return {status: 202};
   };
   process.env.KLIP_STEP_DIR = workspace;
   process.env.KLIP_STEP = 'planned-1';
-  process.env.KLIP_RESPOND_URL = 'http://responder.invalid/respond';
-  process.env.KLIP_RESPOND_TOKEN = 'fixture-responder-token';
+  delete process.env.KLIP_HARTEBEEST_SOCKET;
+  delete process.env.KLIP_HARTEBEEST_TOKEN;
   try {
     const cleanup = await plugin.setup(escalationContext);
     assert.ok(added, 'the question tool was installed');
@@ -315,20 +311,21 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     assert.equal(interrupts.length, 1, 'a refusal interrupts the session');
     assert.deepEqual(interrupts[0], {sessionID: 'ses_escalation', resume: false});
     assert.match(first.content, /step is stopped/);
+    const question = JSON.parse(readFileSync(join(workspace, 'question.json'), 'utf8'));
     const record = JSON.parse(readFileSync(join(workspace, 'escalation.json'), 'utf8'));
+    assert.equal(question.correlationId, record.correlationId, 'the question and escalation share one correlation');
     assert.equal(record.version, 1);
     assert.ok(record.correlationId);
     assert.equal(record.step, 'planned-1');
     assert.equal(record.question, 'Which approach should the route take?');
     assert.equal(record.decision, 'escalate');
-    assert.equal(record.reason, 'the record does not settle it');
+    assert.match(record.reason, /no arbiter is configured/);
     assert.equal(record.owner, 'human:operator');
 
     const second = await added.execute(
       {questions: [{question: 'Which approach should the route take?'}]},
       {sessionID: 'ses_escalation'},
     );
-    assert.equal(responderCalls, 1, 'a re-ask must not reach the responder');
     assert.equal(interrupts.length, 1, 'a re-ask must not interrupt twice');
     assert.match(second.content, /already refused/);
     await cleanup();
@@ -338,11 +335,247 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     else process.env.KLIP_STEP_DIR = savedStepDir;
     if (savedStep === undefined) delete process.env.KLIP_STEP;
     else process.env.KLIP_STEP = savedStep;
-    if (savedRespondUrl === undefined) delete process.env.KLIP_RESPOND_URL;
-    else process.env.KLIP_RESPOND_URL = savedRespondUrl;
-    if (savedRespondToken === undefined) delete process.env.KLIP_RESPOND_TOKEN;
-    else process.env.KLIP_RESPOND_TOKEN = savedRespondToken;
+    if (savedSocket === undefined) delete process.env.KLIP_HARTEBEEST_SOCKET;
+    else process.env.KLIP_HARTEBEEST_SOCKET = savedSocket;
+    if (savedToken === undefined) delete process.env.KLIP_HARTEBEEST_TOKEN;
+    else process.env.KLIP_HARTEBEEST_TOKEN = savedToken;
     rmSync(workspace, {recursive: true, force: true});
   }
-  console.log('PASS a refused question writes escalation.json, interrupts the session, and refuses a re-ask');
+  console.log('PASS a question without an arbiter writes one correlated escalation, interrupts, and refuses a re-ask');
 }
+
+// A question answered by Hartebeest's callback returns the arbiter answer and
+// records the same correlation in question.json and query.response.json.
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-arbiter-'));
+  const savedFetch = globalThis.fetch;
+  const savedStepDir = process.env.KLIP_STEP_DIR;
+  const savedStep = process.env.KLIP_STEP;
+  const savedSocket = process.env.KLIP_HARTEBEEST_SOCKET;
+  const savedToken = process.env.KLIP_HARTEBEEST_TOKEN;
+  const events = [];
+  const interrupts = [];
+  const requests = [];
+  let added;
+  const socketPath = join(workspace, 'hartebeest.sock');
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      requests.push({headers: request.headers, body: JSON.parse(body)});
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({decision: 'answer', answer: 'Use the narrow path.', artifacts: ['docs/readme.md']}));
+    });
+  });
+  server.listen(socketPath);
+  const context = {
+    location: {directory: workspace},
+    session: {hook: async () => {}, interrupt: async input => { interrupts.push(input); }},
+    tool: {transform: async callback => callback({
+      list: () => [],
+      update() {},
+      remove() {},
+      add(tool) { added = tool; },
+    }), hook: async () => {}},
+    shell: {hook: async () => {}},
+    permission: {hook: async () => {}, reply: async () => {}},
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  };
+  globalThis.fetch = async (_url, options) => {
+    events.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  process.env.KLIP_STEP_DIR = workspace;
+  process.env.KLIP_STEP = 'planned-1';
+  process.env.KLIP_HARTEBEEST_SOCKET = socketPath;
+  process.env.KLIP_HARTEBEEST_TOKEN = 'fixture-callback-token';
+  try {
+    const cleanup = await plugin.setup(context);
+    assert.ok(added, 'the question tool was installed');
+    const answer = await added.execute(
+      {questions: [{question: 'Which approach should the route take?'}]},
+      {sessionID: 'ses_arbiter'},
+    );
+    assert.equal(interrupts.length, 0, 'an answer does not interrupt the session');
+    assert.equal(answer.content, 'Use the narrow path.');
+    assert.equal(answer.metadata.decision, 'answer');
+    assert.deepEqual(answer.metadata.artifacts, ['docs/readme.md']);
+    const question = JSON.parse(readFileSync(join(workspace, 'question.json'), 'utf8'));
+    const recorded = JSON.parse(readFileSync(join(workspace, 'query.response.json'), 'utf8'));
+    assert.equal(recorded.correlationId, question.correlationId);
+    assert.equal(recorded.response.decision, 'answer');
+    assert.equal(recorded.response.answer, 'Use the narrow path.');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].headers.authorization, 'Bearer fixture-callback-token');
+    assert.equal(requests[0].body.step, 'planned-1');
+    assert.equal(requests[0].body.correlationId, question.correlationId);
+    assert.equal(requests[0].body.question.questions[0].question, 'Which approach should the route take?');
+    await cleanup();
+  } finally {
+    server.close();
+    rmSync(socketPath, {force: true});
+    globalThis.fetch = savedFetch;
+    if (savedStepDir === undefined) delete process.env.KLIP_STEP_DIR;
+    else process.env.KLIP_STEP_DIR = savedStepDir;
+    if (savedStep === undefined) delete process.env.KLIP_STEP;
+    else process.env.KLIP_STEP = savedStep;
+    if (savedSocket === undefined) delete process.env.KLIP_HARTEBEEST_SOCKET;
+    else process.env.KLIP_HARTEBEEST_SOCKET = savedSocket;
+    if (savedToken === undefined) delete process.env.KLIP_HARTEBEEST_TOKEN;
+    else process.env.KLIP_HARTEBEEST_TOKEN = savedToken;
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS a Hartebeest callback answer is returned and recorded with the question correlation');
+}
+
+// A callback refusal writes the escalation with the question's correlation,
+// interrupts, and refuses a re-ask without a second callback.
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-arbiter-refusal-'));
+  const savedFetch = globalThis.fetch;
+  const savedStepDir = process.env.KLIP_STEP_DIR;
+  const savedStep = process.env.KLIP_STEP;
+  const savedSocket = process.env.KLIP_HARTEBEEST_SOCKET;
+  const savedToken = process.env.KLIP_HARTEBEEST_TOKEN;
+  const events = [];
+  const interrupts = [];
+  let calls = 0;
+  let added;
+  const socketPath = join(workspace, 'hartebeest.sock');
+  const server = createServer((request, response) => {
+    calls++;
+    request.resume();
+    request.on('end', () => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({decision: 'escalate', reason: 'the record does not settle it', owner: 'human:operator'}));
+    });
+  });
+  server.listen(socketPath);
+  const context = {
+    location: {directory: workspace},
+    session: {hook: async () => {}, interrupt: async input => { interrupts.push(input); }},
+    tool: {transform: async callback => callback({
+      list: () => [],
+      update() {},
+      remove() {},
+      add(tool) { added = tool; },
+    }), hook: async () => {}},
+    shell: {hook: async () => {}},
+    permission: {hook: async () => {}, reply: async () => {}},
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  };
+  globalThis.fetch = async (_url, options) => {
+    events.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  process.env.KLIP_STEP_DIR = workspace;
+  process.env.KLIP_STEP = 'planned-1';
+  process.env.KLIP_HARTEBEEST_SOCKET = socketPath;
+  process.env.KLIP_HARTEBEEST_TOKEN = 'fixture-callback-token';
+  try {
+    const cleanup = await plugin.setup(context);
+    assert.ok(added, 'the question tool was installed');
+    const first = await added.execute(
+      {questions: [{question: 'Which approach should the route take?'}]},
+      {sessionID: 'ses_arbiter_refusal'},
+    );
+    assert.equal(interrupts.length, 1);
+    assert.match(first.content, /step is stopped/);
+    const question = JSON.parse(readFileSync(join(workspace, 'question.json'), 'utf8'));
+    const record = JSON.parse(readFileSync(join(workspace, 'escalation.json'), 'utf8'));
+    assert.equal(record.correlationId, question.correlationId);
+    assert.equal(record.decision, 'escalate');
+    assert.equal(record.reason, 'the record does not settle it');
+    assert.equal(record.owner, 'human:operator');
+    const second = await added.execute(
+      {questions: [{question: 'Which approach should the route take?'}]},
+      {sessionID: 'ses_arbiter_refusal'},
+    );
+    assert.equal(calls, 1, 'a re-ask must not reach Hartebeest');
+    assert.equal(interrupts.length, 1, 'a re-ask must not interrupt twice');
+    assert.match(second.content, /already refused/);
+    await cleanup();
+  } finally {
+    server.close();
+    rmSync(socketPath, {force: true});
+    globalThis.fetch = savedFetch;
+    if (savedStepDir === undefined) delete process.env.KLIP_STEP_DIR;
+    else process.env.KLIP_STEP_DIR = savedStepDir;
+    if (savedStep === undefined) delete process.env.KLIP_STEP;
+    else process.env.KLIP_STEP = savedStep;
+    if (savedSocket === undefined) delete process.env.KLIP_HARTEBEEST_SOCKET;
+    else process.env.KLIP_HARTEBEEST_SOCKET = savedSocket;
+    if (savedToken === undefined) delete process.env.KLIP_HARTEBEEST_TOKEN;
+    else process.env.KLIP_HARTEBEEST_TOKEN = savedToken;
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS a callback refusal writes the question correlation, interrupts, and refuses a re-ask');
+}
+
+// The arbiter is a read-only second reader with no question tool. Its listed
+// evidence is readable; writes and protected material are denied.
+{
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-arbiter-mode-'));
+  const evidence = join(workspace, 'evidence');
+  writeFileSync(join(workspace, 'log.txt'), 'step log\n');
+  writeFileSync(join(workspace, '.env'), 'SECRET=1\n');
+  const saved = {
+    arbiter: process.env.KLIP_ARBITER,
+    paths: process.env.KLIP_ARBITER_READ_PATHS,
+    disabled: process.env.KLIP_QUESTION_DISABLED,
+  };
+  const savedFetch = globalThis.fetch;
+  const hooks = {};
+  let added;
+  const context = {
+    location: {directory: workspace},
+    session: {hook: async () => {}},
+    tool: {transform: async callback => callback({
+      list: () => [],
+      update() {},
+      remove() {},
+      add(tool) { added = tool; },
+    }), hook: async () => {}},
+    shell: {hook: async (name, callback) => { hooks['shell.' + name] = callback; }},
+    permission: {hook: async (name, callback) => { hooks['permission.' + name] = callback; }, reply: async () => {}},
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  };
+  globalThis.fetch = async (_url, options) => {
+    records.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  process.env.KLIP_ARBITER = '1';
+  process.env.KLIP_ARBITER_READ_PATHS = JSON.stringify([evidence, workspace]);
+  process.env.KLIP_QUESTION_DISABLED = '1';
+  try {
+    const cleanup = await plugin.setup(context);
+    assert.equal(added, undefined, 'the arbiter must not have a question tool');
+    const read = {action: 'read', effect: 'ask', resources: [join(workspace, 'log.txt')]};
+    await hooks['permission.evaluate'](read);
+    assert.equal(read.effect, 'allow', 'a listed evidence read is allowed');
+    const secret = {action: 'read', effect: 'ask', resources: [join(workspace, '.env')]};
+    await hooks['permission.evaluate'](secret);
+    assert.equal(secret.effect, 'deny', 'protected material stays denied');
+    const write = {action: 'edit', effect: 'allow', resources: [join(workspace, 'log.txt')]};
+    await hooks['permission.evaluate'](write);
+    assert.equal(write.effect, 'deny', 'the arbiter cannot edit');
+    assert.throws(() => hooks['shell.create.before']({command: 'true'}), /read-only/);
+    await cleanup();
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [key, value] of Object.entries(saved)) {
+      const name = key === 'arbiter' ? 'KLIP_ARBITER' : key === 'paths' ? 'KLIP_ARBITER_READ_PATHS' : 'KLIP_QUESTION_DISABLED';
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS the arbiter has no question tool, reads listed evidence, and cannot write or run shell');
+}
+

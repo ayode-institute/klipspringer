@@ -58,10 +58,6 @@ type Collector struct {
 	locations         map[string]bool
 	failure           error
 	closed            bool
-	// responder answers a route question. It is installed by the app once the
-	// model gateway is up; nil means the endpoint refuses (503) rather than
-	// pretending an answer exists.
-	responder func(context.Context, []byte) (any, error)
 }
 
 func New(parent context.Context, sink Sink, token, run string) (*Collector, error) {
@@ -74,13 +70,6 @@ func New(parent context.Context, sink Sink, token, run string) (*Collector, erro
 }
 func (c *Collector) Ready() <-chan struct{} { return c.ready }
 
-// SetResponder installs the route-query responder. It is safe to call after
-// Serve: the handler reads the field under the collector mutex.
-func (c *Collector) SetResponder(responder func(context.Context, []byte) (any, error)) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.responder = responder
-}
 func (c *Collector) Failure() error { c.mu.Lock(); defer c.mu.Unlock(); return c.failure }
 func (c *Collector) fail(err error) {
 	c.mu.Lock()
@@ -137,12 +126,8 @@ func redactionGapID(id string) string {
 }
 
 func (c *Collector) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" || (r.URL.Path != "/events" && r.URL.Path != "/repository" && r.URL.Path != "/blesbok-events" && r.URL.Path != "/respond") || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.token)) != 1 {
+	if r.Method != "POST" || (r.URL.Path != "/events" && r.URL.Path != "/repository" && r.URL.Path != "/blesbok-events") || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.token)) != 1 {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if r.URL.Path == "/respond" {
-		c.serveRespond(w, r)
 		return
 	}
 	if r.URL.Path == "/repository" {
@@ -230,35 +215,6 @@ const blesbokEventKind = "blesbok.event"
 // event id is derived from that digest, so a retry is idempotent rather than a
 // duplicate. Nothing about the line is interpreted: it is stored as the sender
 // wrote it.
-// serveRespond hands one question to the installed responder and returns its
-// decision. The request and the response are validated by the responder; this
-// handler bounds the body and never invents an answer.
-func (c *Collector) serveRespond(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength < 0 || r.ContentLength > MaxEventBytes {
-		http.Error(w, "invalid question", http.StatusBadRequest)
-		return
-	}
-	body, e := io.ReadAll(io.LimitReader(r.Body, MaxEventBytes+1))
-	if e != nil || len(body) > MaxEventBytes || int64(len(body)) != r.ContentLength {
-		http.Error(w, "invalid question", http.StatusBadRequest)
-		return
-	}
-	c.mu.Lock()
-	responder := c.responder
-	c.mu.Unlock()
-	if responder == nil {
-		http.Error(w, "responder unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	response, e := responder(r.Context(), body)
-	if e != nil {
-		http.Error(w, e.Error(), http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
-}
-
 func (c *Collector) serveBlesbokEvents(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength < 0 || r.ContentLength > maxBlesbokBatchBytes {
 		http.Error(w, "invalid batch", http.StatusBadRequest)
