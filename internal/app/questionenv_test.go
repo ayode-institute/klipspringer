@@ -17,6 +17,7 @@ import (
 func TestInjectLauncherEnvironmentUsesTheLaunchersFacts(t *testing.T) {
 	env := map[string]string{
 		"KLIP_HARTEBEEST_SOCKET": "/step/elsewhere.sock",
+		"KLIP_HARTEBEEST_TOKEN":  "step-token",
 		"KLIP_ARBITER":           "0",
 		"KEEP":                   "x",
 	}
