@@ -22,7 +22,8 @@ credentials and instruction repositories belong outside this project.
 *A klipspringer (Oreotragus oreotragus) on a rock outcrop in Serengeti National Park, Tanzania; the species lives on rocky kopjes and cliffs across eastern and southern Africa. Photograph: Charles J. Sharp, CC BY-SA 4.0, via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Maasai_klipspringer_%28Oreotragus_oreotragus_schillingsi%29_male_Serengeti.jpg).*
 
 The adapter targets **OpenCode 2.4.2**. Other versions fail initialization rather
-than silently using an incompatible plugin/API. The supervisor and collector are Go executables. Only the in-process OpenCode
+than silently using an incompatible plugin/API. The supervisor and collector are
+subcommands of the one Go executable. Only the in-process OpenCode
 plugin is JavaScript; both plugin assets are embedded in the selected Go binary.
 The structured review engine is not part of this module: a repository adapter
 supplies its own. This module supplies the runtime and the generic mechanisms
@@ -33,7 +34,9 @@ telemetry, and the `@session` identity written through Blesbok.
 
 - [Installation](#installation)
 - [Configure and run](#configure-and-run)
-- [Generic controller launch specification (declaration-only)](#generic-controller-launch-specification-declaration-only)
+- [Configuration files](#configuration-files)
+- [The question tool](#the-question-tool)
+- [Permission asks](#permission-asks)
 - [Architecture and process ownership](#architecture-and-process-ownership)
 - [Instructions and effective model inputs](#instructions-and-effective-model-inputs)
 - [Capture surfaces](#capture-surfaces)
@@ -47,13 +50,14 @@ telemetry, and the `@session` identity written through Blesbok.
 - [Review correlation prototype](#review-correlation-prototype)
 - [Status and versioning](#status-and-versioning)
 - [License](#license)
+- [About ĀYŌDÈ](#about-āyōdè)
 
 ## Installation
 
 Requirements: Linux, Go 1.26.3 or newer, Git, and the Go toolchain on `PATH`. The
-supervisor and collector are Linux executables. The adapter targets OpenCode 2.4.2
-specifically; any other version fails initialization rather than running against an
-interface it was not tested on.
+supervisor and collector are subcommands of one Linux executable. The adapter
+targets OpenCode 2.4.2 specifically; any other version fails initialization rather
+than running against an interface it was not tested on.
 
 The repositories are hosted under `ayode-institute`; authenticate with GitHub
 when cloning a repository whose visibility is private:
@@ -82,8 +86,9 @@ their own documented prefix controls. Repository visibility is managed separatel
 from the MIT source license.
 
 From a source checkout use `make build` and `bin/klipspringer`. The Go module
-needs no dependency outside this repository: the record format it publishes is
-its own (`internal/record`). The executable needs no Python
+needs no dependency outside this repository: its own journal and
+record/correlation encodings live in `journal` and `internal/record`. The
+executable needs no Python
 interpreter or adjacent source checkout. It materializes its embedded plugin into
 an exclusively created private runtime directory; neighboring plugin files cannot
 replace the selected assets. `install.sh` is the supported installer.
@@ -132,6 +137,13 @@ starts idle. The foreground supervisor runs until SIGINT/SIGTERM; `--duration N`
 stops it N seconds after initialization. A duration is a time limit, not proof
 that an agent completed its task; inspect session records for that outcome.
 
+`klipspringer steer --ready-file PATH --text TEXT [--interrupt]` delivers one
+instruction into a running session (OpenCode `steer` delivery) and prints a JSON
+result; every attempt is recorded as `steer.issued` or `steer.refused` in the
+run's collector. `klipspringer env --run-config /absolute/launch.json [--json]`
+prints the effective child environment (name, source, value) a launch would
+produce, without launching.
+
 Applications can use `klipspringer run --run-config /absolute/path/launch.json`
 instead of individual launch flags. The closed version-1 envelope has exactly
 `version`, `options` and `parameters`; `options` uses the documented long option
@@ -166,6 +178,15 @@ manifest, validation report, MCP configuration, permissions and prompt are read
 once before startup; operational copies use those frozen bytes. Relative source
 roots in the manifest are resolved against its original location.
 
+The accepted document is published as JSON Schema in
+`internal/cli/runconfig.schema.json`. It is generated from the flag table,
+declares a `default` for every option that has one (`provider-id: "blesbok"`,
+`duration: 0`, `cwd: "$CWD"`, …), and uses `projectDirectory` as the one
+camelCase `options` key (a raw `project-directory` key is also accepted by the
+binary). Its `options.required` list is `config`, `instructions`, `sassaby-root`
+and `state-root`; the runtime additionally requires `registry-leaf`, `issue-ref`
+and `step`.
+
 The run stores one sanitized `configuration.json` alongside its raw journal.
 The accepted reference names the raw journal event, never the document body.
 Journal commitment and reference verification must succeed before readiness.
@@ -185,38 +206,44 @@ keys, remain redacted.
 
 There is **no `--router-id`**. The manifest selects the role, Blesbok validates it
 against agents.json, and the launcher invokes Blesbok's no-inference role resolver.
-The configured role's first profile alias supplies OpenCode's generic
-`blesbok/<role>/<profile>` model selector; Blesbok owns actual provider selection,
-ordered/random choice, fallback and cooldowns. Other provider definitions are
-removed from the isolated OpenCode runtime, configured agents are routed to this
-model, and session model HTTP hooks reject gateway bypasses. This is routing
-configuration, not a network sandbox against arbitrary executable tools.
+The resolver's chosen profile supplies OpenCode's generic
+`<provider-id>/<role>/<profile>` model selector; `--provider-id` selects the
+provider id (`blesbok` by default, or `modelrouter`), and Blesbok owns actual
+provider selection, ordered/random choice, fallback and cooldowns. Other provider
+definitions are removed from the isolated OpenCode runtime, configured agents are
+routed to this model, and session model HTTP hooks reject gateway bypasses. This is
+routing configuration, not a network sandbox against arbitrary executable tools.
 
 Additional options:
 
 | Option | Behavior |
 | --- | --- |
 | `--blesbok`, `--opencode` | Explicit executable paths |
+| `--provider-id NAME` | Model selector provider id: `blesbok` (default) or `modelrouter` |
 | `--permissions PATH` | External JSON array of OpenCode permission rules for the selected agent |
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
+| `--mcp-worktree PATH` | JSON MCP declaration (`{"servers":[{"name","path","build","args","ready"}]}`) whose servers are built from the worktree HEAD, started on loopback and stopped with the step |
 | `--registry-leaf PATH` | Absolute issue leaf carrying the `@session` identity; required for every run |
-| `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required with `--registry-leaf` and checked against the leaf |
-| `--step NAME` | Route step recorded on those rows; required with `--registry-leaf` |
-
-The leaf also carries Eland's running MCP tools as its `@mcp` snapshot. At
-launch, Klipspringer reads it and declares every **ready development** server
-under `mcp.servers` in the generated opencode config, so the agent has the
-tools from its first turn. A stale snapshot, a `down` server, a non-HTTP
-transport, or a production entry is ignored; an explicit `--mcp-config` still
-overrides the leaf registry.
+| `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required for every run and validated as `owner/repository#number` |
+| `--step NAME` | Route step recorded on those rows; required for every run |
+| `--project-directory PATH` | The project directory (`projectDirectory` in the envelope); `--cwd` is the deprecated fallback |
+| `--parent-pid N` | Stop the run when that process exits |
+| `--report PATH` | Blesbok's validation report, passed through as `-report` |
 | `--storage-root PATH` | Storage-v2 root (the fleet uses `~/eland`); enabling it moves supervision and tool telemetry out of Sassaby |
-| `--state-dir PATH` | Explicit supervision directory; defaults to `<storage-root>/<project>/<issue>/state` |
-| `--log-dir PATH` | Explicit tool telemetry directory; defaults to `<storage-root>/<project>/<issue>/logs/<run-id>/telemetry` |
-| `--ready-file PATH` | The readiness document this run publishes; in agent-log mode its absolute path is recorded as `readyFile` on the `@session` ready row so an external supervisor can steer the instance |
+| `--state-dir PATH` | Explicit supervision directory; requires `--storage-root`; defaults to `<storage-root>/<project>/<issue>/state` |
+| `--log-dir PATH` | Explicit tool telemetry directory; requires `--storage-root`; defaults to `<storage-root>/<project>/<issue>/logs/<run-id>/telemetry` |
+| `--ready-file PATH` | The readiness document this run publishes; when set, its absolute path is recorded as `readyFile` on the `@session` ready row so an external supervisor can steer the instance |
 | `--agent-observer` | Claim an observer slot scoped to this instance, for a supervisor publishing beside a live worker |
 | `--live-links` | Create an owned local live symlink under `<state-root>/live/`; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
+
+A step that needs MCP tools names them in a declaration passed with
+`--mcp-worktree`. Each server is built from the worktree's committed HEAD (a tool
+path carrying uncommitted changes is refused), started on a loopback port,
+health-checked, recorded as `mcp.json` beside its declaration, and stopped with
+the step. A step that declares none gets none; an explicit `--mcp-config` still
+replaces the declared `mcp` object.
 
 Normal catalog validation remains Blesbok's responsibility. Never use the offline
 flag to claim live catalog validation. All examples are generic; the integration
@@ -224,7 +251,7 @@ fixture generates its own loopback provider and synthetic credentials.
 
 ## Configuration files
 
-Klipspringer has no user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet.
+Klipspringer has no user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads `<storage-root>/.config/identity.json` when present, whose `github` object supplies the fleet's `IDENTITY_*` variables; the explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
 
 The envelope is closed and versioned:
 
@@ -236,12 +263,12 @@ Options that shape the child environment and its paths:
 
 | Option | Meaning |
 |---|---|
-| `cwd` | the issue's project directory; `{{projectDirectory}}` expands to it |
+| `projectDirectory` | the project directory; `{{projectDirectory}}` expands to it. The deprecated `cwd` key is used only when `projectDirectory` is absent. |
 | `tmpdir` | an exact scratch directory (overrides `tmpdir-root`) |
 | `tmpdir-root` | the filesystem the per-run scratch is created on (default `/dev/shm`) |
 | `child-environment` | repeated `NAME=mode:value` entries |
 
-`child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), loader hooks (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, …) and credential names are refused by name.
+`child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), specific loader hooks (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASH_ENV`, `ENV`, …) and credential names are refused by name.
 
 ## The question tool
 
@@ -303,8 +330,10 @@ that deliberately escape their process group/session, or survive kernel failure.
 Use a cgroup/container when that stronger containment is required. Shutdown
 records distinguish observed executable exit codes from termination requests.
 
-OpenCode uses a private **tmpfs operational directory under `/dev/shm`**, isolated
-XDG/config/cache locations, a private database and a restricted environment.
+OpenCode uses a private operational directory under the configured scratch root
+(`--tmpdir-root`, default `/dev/shm`; `--tmpdir` replaces the per-run directory),
+isolated XDG/config/cache locations, a private database and a restricted
+environment.
 Provider credentials are passed only to Blesbok; OpenCode gets the local gateway
 token. Project configuration and external Claude configuration are disabled.
 The generated configuration remains at `$OPENCODE_CONFIG_DIR/opencode.json`;
@@ -320,9 +349,11 @@ inference is retried or sent during this check. The catalog is retained as
 
 Operational state can contain unredacted model/tool data, so it is not part of the
 durable evidence archive. It is removed after normal shutdown. An unclean host or
-supervisor failure can leave this private tmpfs directory until reboot/manual
-cleanup; tmpfs can be swapped by the host. Configure encrypted/no swap where the
-threat model requires it. Klipspringer is not a sandbox for the workspace itself.
+supervisor failure can leave this directory until reboot/manual cleanup, or until
+the next launch's stale-scratch sweep removes an hour-old directory whose owner is
+gone; a disk-backed root is not tmpfs and can be swapped. Configure encrypted/no
+swap where the threat model requires it. Klipspringer is not a sandbox for the
+workspace itself.
 
 ## Instructions and effective model inputs
 
@@ -517,11 +548,15 @@ values. Redaction precedes encoding; serialized structured data is not passed
 through opaque redaction again.
 
 Sassaby no longer receives a capture-event projection. There is no `registry-v2/`
-tree, no `@tools`, no `@supervision` and no `projection-v1/` in the registry; the
-raw journal is authoritative and is never copied into a registry row. The issue
-leaf still carries Blesbok's `@session` identity and `_live` claim. Use sequence
-for ordering; persistence timestamps and source observations remain distinct. A
-raw record and all payload extents are fsynced before the event is acknowledged.
+tree and no `projection-v1/` tree; the raw journal is authoritative and is never
+copied into a registry row. Without `--storage-root`, the legacy `@tools` and
+`@supervision` rows are still appended to the leaf; with it, both are local
+files. The issue leaf still carries Blesbok's `@session` identity and `_live`
+claim. Use sequence for ordering; persistence timestamps and source observations
+remain distinct. Every non-stream raw record and its payload extents are fsynced
+before the event is acknowledged. The running-stream kinds (`blesbok.event`,
+`live.event`, `process.output`, `api.snapshot`) are written through the page
+cache; only their directory entry is synced.
 
 Replay validates the entire raw history, attachment ranges and snapshot lineage.
 It refuses torn, changed, missing or redirected data. Reopen resumes the last
@@ -600,7 +635,8 @@ acknowledged events. Keep them for forensic inspection after a crash. Keep raw
 data and the Sassaby backing source in backups. There is no automatic
 retention/deletion policy.
 
-`collect --run-dir ... --sassaby-root ... --opencode-url ... --port ...` reopens an
+`collect --run-dir ... --sassaby-root ... --opencode-url ... --port ...
+--registry-leaf ... --step ...` reopens an
 inactive run and reconciles a **surviving** server. Supply `KLIP_COLLECTOR_TOKEN`,
 `KLIP_OPENCODE_PASSWORD`, redaction values and the original capture roots. It owns
 no external processes. Stable IDs and cursors survive collector reopening.
@@ -704,6 +740,7 @@ Known observation limits, verified or intentionally bounded:
 make check
 make test
 make build
+make test-install
 SASSABY=/absolute/path/to/sassaby \
 BLESBOK=/absolute/path/to/blesbok \
 OPENCODE=/absolute/path/to/opencode \
@@ -711,7 +748,11 @@ make test-integration
 ```
 
 `make check` runs formatting, vet, public-header checks, plugin checks and shell
-syntax checks. Integration uses the compiled Go CLI, real OpenCode 2.4.2 and
+syntax checks. `make test-install` exercises the installer contract. Repository
+workflow and development setup are documented in [AGENTS.md](AGENTS.md),
+[.agents/workflow.md](.agents/workflow.md) and
+[.agents/repository.md](.agents/repository.md). Integration
+uses the compiled Go CLI, real OpenCode 2.4.2 and
 Blesbok, disposable Sassaby mounts, loopback mock providers and synthetic secrets.
 It covers owned execution, capture/collect, auxiliary generation, compaction,
 stateless correlation, permission denial, retained history and native restart.
@@ -738,17 +779,11 @@ exported identifier on pkg.go.dev:
 - [owned](https://pkg.go.dev/github.com/ayode-institute/klipspringer/owned)
 - [rawjson](https://pkg.go.dev/github.com/ayode-institute/klipspringer/rawjson)
 - [envpolicy](https://pkg.go.dev/github.com/ayode-institute/klipspringer/envpolicy)
+- [plugin](https://pkg.go.dev/github.com/ayode-institute/klipspringer/plugin)
 
 Everything under `internal/` is private and may change in any release. Report
 problems against the current `main`; [SECURITY.md](SECURITY.md) states what is
 supported and how to report a vulnerability privately.
-
-## License
-
-[MIT](LICENSE). Source headers carry the ĀYŌDÈ notice and
-`SPDX-License-Identifier: MIT`. See [CONTRIBUTING.md](CONTRIBUTING.md) and
-[SECURITY.md](SECURITY.md). No runtime third-party code is vendored; dependency
-installers distribute their own licenses. Preserve those notices when packaging.
 
 ## Capture for an externally owned runtime
 
@@ -759,7 +794,9 @@ launcher starts OpenCode. Supply `--state-root`, `--sassaby-root`, `--role`,
 and approved `--capture-root` paths. Add `--storage-root` to write supervision
 and tool telemetry locally; `--state-dir` and `--log-dir` override the derived
 directories. A trusted coordinator also supplies
-`--runtime-directory` naming its private runtime root. `--capture-inputs` accepts a trusted JSON
+`--runtime-directory` naming its private runtime root. `--reader-config` supplies
+the reader policy and the exact original-file grants (at most 16,384);
+`--capture-inputs` accepts a trusted JSON
 list of exact canonical input files, allowing external patches and validation
 artifacts without granting their parent directories. The coordinator generates
 this list from its authorized native read targets. Capture initialization rejects
@@ -794,7 +831,7 @@ that option, scratch is created inside the supervisor's private temporary tree.
 ## Repository coordinator engine
 
 The reusable Go execution engine — native runtime ownership, read-only policy,
-instruction verification, target binding and verdict/evidence validation — lives
+instruction verification, target binding and verdict/evidence validation —
 belongs to the adopter that owns review policy, not to this module. This repository supplies
 its runtime and the storage mechanisms it calls. Repository adapters own their MCP/CLI surfaces, role-to-workflow
 policy, GitHub posting and other repository-specific actions. No private role
@@ -986,9 +1023,9 @@ explicitly, since their own `go test ./...` does not traverse a separate Go
 module. Run
 `make test-integration` from the root for preparation/capture against a
 disposable real Sassaby mount, in addition to the separate coordinator checks.
-Consumers select an absolute `KLIP_BINARY` and its verified `KLIP_BINARY_SHA256`;
-package imports and ambient PATH selection are not supported. Each new capture
-checks the selected binary hash before execution.
+The consuming engine, in its own module, selects an absolute `KLIP_BINARY` and
+its verified hash before execution. This repository's `capture` command takes no
+binary selector and imports nothing from the target.
 
 ### Original-file tools and large review source sets
 
@@ -1073,8 +1110,8 @@ capture refuses the call. Calls without a review binding are explicitly
 unattributed. The live native proof joins seven calls, including stateless
 creation, to Blesbok's durable request, provider-attempt and terminal records.
 
-Coordinator-owned lifecycle records and the joined historical query are described
-below. Checkpoint adoption and verified recovery remain pending.
+Coordinator-owned lifecycle records are described below. Checkpoint adoption and
+verified recovery remain pending.
 Model-boundary capture rows project the same validated correlation through this
 repository's record format and reconstruct it from verified raw bytes on restart.
 Unrelated tool bodies cannot introduce a review relationship by naming that key. No recovery or approval is implied by a transport join.
@@ -1108,11 +1145,12 @@ local files.
 
 ### Capture selection and reference host identity
 
-An immutable coordinator instance requires the content-verified `KLIP_BINARY`
-selector. An absent selector refuses before native startup. Any nonempty legacy
-`KLIP_PACKAGE_ROOT` also refuses, including when both variables are set; upgrade
-the consuming adapter and binary pin together. Unbound library use without an
-immutable instance remains outside this managed-capture contract.
+In the consuming engine (not this module), an immutable coordinator instance
+requires a content-verified `KLIP_BINARY` selector. An absent selector refuses
+before native startup, and any nonempty legacy `KLIP_PACKAGE_ROOT` refuses,
+including when both variables are set; upgrade the consuming adapter and binary
+pin together. Unbound library use without an immutable instance remains outside
+this managed-capture contract. This repository reads neither variable.
 
 Raw run directories retain the existing hostname/date/run hierarchy. Storage-v2
 state and telemetry live under `<storage-root>/<project>/<issue>/`.
@@ -1179,14 +1217,21 @@ and repository-access refusals before artifact allocation retain their existing
 refusal channel. Checkpoint recovery and production launcher adoption are separate
 work; these hooks alone do not make an old run resumable.
 
-The focused real-mount integration test is enabled by `SASSABY_TEST_BINARY`. It
-joins two coordinator invocations through one Blesbok gateway and fallback
-attempts, using actual journals and synthetic loopback providers with
-fixture verdicts. It does not claim native model-review acceptance.
+The focused real-mount integration test is `make test-integration`, which
+requires `SASSABY`, `BLESBOK` and `OPENCODE` and runs against a disposable Sassaby
+mount. The join across two coordinator invocations is the consuming engine's
+test, not this module's; it does not claim native model-review acceptance.
 
 Coordinator registry references retain the shared opaque host identity. Raw run
 directories keep the existing local hostname/date/run layout; reference identity
 is never used as a directory-name replacement.
+
+## License
+
+[MIT](LICENSE). Source headers carry the ĀYŌDÈ notice and
+`SPDX-License-Identifier: MIT`. See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[SECURITY.md](SECURITY.md). No runtime third-party code is vendored; dependency
+installers distribute their own licenses. Preserve those notices when packaging.
 
 ## About ĀYŌDÈ
 
