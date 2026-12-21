@@ -7,6 +7,7 @@
 // OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const PROTECTED_PERMISSION_NAMES = new Set([
@@ -27,6 +28,42 @@ function protectedPermissionPath(path) {
     if (PROTECTED_PERMISSION_SUFFIXES.some(suffix => name.endsWith(suffix))) return true;
   }
   return false;
+}
+
+// postUnixJson posts one JSON request to Hartebeest's question callback socket.
+// The socket is a filesystem path with a per-run bearer token; it is not a TCP
+// endpoint and never leaves the host.
+function postUnixJson(socketPath, path, token, payload, timeoutMs) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const body = JSON.stringify(payload);
+    const request = httpRequest({
+      socketPath, path, method: 'POST', timeout: timeoutMs,
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+        'authorization': 'Bearer ' + token,
+      },
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        if (response.statusCode !== 200) {
+          rejectPromise(new Error('Hartebeest callback HTTP ' + response.statusCode));
+          return;
+        }
+        try {
+          resolvePromise(JSON.parse(text));
+        } catch {
+          rejectPromise(new Error('Hartebeest callback returned invalid JSON'));
+        }
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('Hartebeest callback timed out')));
+    request.on('error', rejectPromise);
+    request.write(body);
+    request.end();
+  });
 }
 
 
@@ -74,6 +111,47 @@ export default {
           const real = realpathSync(candidate);
           const rel = relative(workspaceRoot, real);
           return Boolean(rel) && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel) && !protectedPermissionPath(rel);
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    // The arbiter is a read-only second reader. Its run tree is the explicit
+    // set Hartebeest passed in, and only a read under one of those roots is
+    // allowed. The session database is part of the step's log and is permitted;
+    // credentials, keys and .env files are not.
+    const arbiterMode = process.env.KLIP_ARBITER === '1';
+    const arbiterReadPaths = (() => {
+      try {
+        const parsed = JSON.parse(process.env.KLIP_ARBITER_READ_PATHS || '[]');
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(path => typeof path === 'string' && isAbsolute(path));
+      } catch {
+        return [];
+      }
+    })();
+    function arbiterProtectedPath(root, real) {
+      const rel = relative(root, real);
+      if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return true;
+      if (!rel) return false;
+      for (const part of rel.split(sep)) {
+        const name = part.toLowerCase();
+        if (name === '.env' || name.startsWith('.env.')) return true;
+        if (name.endsWith('.pem') || name.endsWith('.key')) return true;
+        if (PROTECTED_PERMISSION_NAMES.has(name) && name !== '.agents') return true;
+      }
+      return false;
+    }
+    function permissionArbiterRead(input) {
+      if (!arbiterMode || input.action !== 'read' || !Array.isArray(input.resources) || input.resources.length === 0) return false;
+      if (arbiterReadPaths.length === 0) return false;
+      return input.resources.every(resource => {
+        if (typeof resource !== 'string' || !resource) return false;
+        try {
+          const candidate = isAbsolute(resource) ? resource : resolve(workspaceRoot || process.cwd(), resource);
+          const real = realpathSync(candidate);
+          return arbiterReadPaths.some(root => !arbiterProtectedPath(root, real));
         } catch {
           return false;
         }
@@ -208,94 +286,100 @@ export default {
       }
 
       // The built-in question tool waits for an interactive operator that does
-      // not exist in a route. Replace it with one that asks the route responder.
-      // On refusal it writes the versioned escalation record and interrupts the
-      // session: the step must stop, not continue and ask again.
+      // not exist in a route. Replace it with one that asks Hartebeest's
+      // question callback. Hartebeest starts the arbiter; if it cannot answer,
+      // the plugin writes the escalation record and interrupts the session.
       editor.remove('question');
-      editor.add({
-        name: 'question',
-        options: {codemode: false, permission: 'read'},
-        description: 'Ask the route query responder. It answers from the run record, or refuses; a refusal stops the step and is recorded as an escalation.',
-        input: {type: 'object', properties: {questions: {type: 'array', items: {type: 'object', properties: {header: {type: 'string'}, question: {type: 'string'}, options: {type: 'array', items: {type: 'object'}}}, required: ['question'], additionalProperties: true}}}, required: ['questions'], additionalProperties: false},
-        execute: async (input, toolContext) => {
-          if (questionRefused) {
-            return {content: 'The route responder already refused this step; do not re-ask. End the step.', metadata: {decision: 'escalate'}};
-          }
-          const stepDir = process.env.KLIP_STEP_DIR || '';
-          const step = process.env.KLIP_STEP || '';
-          const at = new Date().toISOString();
-          const question = (input.questions || []).map(item => item?.question).filter(Boolean).join('\n') || '(question)';
-          try {
-            if (stepDir) writeFileSync(join(stepDir, 'question.json'), JSON.stringify({version: 1, at, step, question: input}, null, 2));
-          } catch (error) {
-            return {content: 'The route responder could not record the question (' + String(error?.message || error) + '). Record the blocker and end the step.', metadata: {decision: 'unavailable'}};
-          }
-          const recordEscalation = (decision, data) => {
-            if (!stepDir) return '';
-            const record = {
-              version: 1,
-              correlationId: randomUUID(),
-              step,
-              at: new Date().toISOString(),
-              question,
-              decision,
-              reason: String(data?.reason || ''),
-              owner: String(data?.owner || ''),
-              response: data || {},
-            };
-            const target = join(stepDir, 'escalation.json');
-            const temporary = target + '.tmp-' + randomUUID();
-            writeFileSync(temporary, JSON.stringify(record, null, 2), {mode: 0o600});
-            renameSync(temporary, target);
-            return record.correlationId;
-          };
-          const stopStep = async () => {
-            if (!toolContext?.sessionID || typeof ctx.session?.interrupt !== 'function') return;
+      if (process.env.KLIP_QUESTION_DISABLED !== '1') {
+        editor.add({
+          name: 'question',
+          options: {codemode: false, permission: 'read'},
+          description: 'Ask the route arbiter through Hartebeest. It answers from the route record, or escalates; a refusal or unavailable arbiter stops the step and is recorded as an escalation.',
+          input: {type: 'object', properties: {questions: {type: 'array', items: {type: 'object', properties: {header: {type: 'string'}, question: {type: 'string'}, options: {type: 'array', items: {type: 'object'}}}, required: ['question'], additionalProperties: true}}}, required: ['questions'], additionalProperties: false},
+          execute: async (input, toolContext) => {
+            if (questionRefused) {
+              return {content: 'The arbiter already refused this step; do not re-ask. End the step.', metadata: {decision: 'escalate'}};
+            }
+            const stepDir = process.env.KLIP_STEP_DIR || '';
+            const step = process.env.KLIP_STEP || '';
+            const correlationId = randomUUID();
+            const at = new Date().toISOString();
+            const question = (input.questions || []).map(item => item?.question).filter(Boolean).join('\n') || '(question)';
             try {
-              await ctx.session.interrupt({sessionID: toolContext.sessionID, resume: false});
+              if (stepDir) writeFileSync(join(stepDir, 'question.json'), JSON.stringify({version: 1, correlationId, at, step, question: input}, null, 2));
             } catch (error) {
-              await emit('escalation.interrupt.failed', {error: String(error?.message || error)}).catch(() => {});
+              return {content: 'The route could not record the question (' + String(error?.message || error) + '). Record the blocker and end the step.', metadata: {decision: 'escalate'}};
             }
-          };
-          const url = process.env.KLIP_RESPOND_URL;
-          const token = process.env.KLIP_RESPOND_TOKEN;
-          if (!url || !token) {
-            questionRefused = true;
-            let correlationId = '';
-            try { correlationId = recordEscalation('unavailable', {reason: 'route responder not configured', owner: ''}); } catch {}
-            await emit('escalation.recorded', {decision: 'unavailable', correlationId}).catch(() => {});
-            await stopStep();
-            return {content: 'The route responder is not configured. The step is stopped for disposition.', metadata: {decision: 'unavailable', correlationId}};
-          }
-          const timeout = Number(process.env.KLIP_RESPOND_TIMEOUT_MS || '120000');
-          try {
-            const response = await fetch(url, {method: 'POST', headers: {'content-type': 'application/json', 'authorization': 'Bearer ' + token}, body: JSON.stringify({step, question: input}), signal: AbortSignal.timeout(timeout)});
-            if (!response.ok) throw new Error('responder HTTP ' + response.status);
-            const data = await response.json();
-            if (data.decision === 'answer' && data.answer) {
-              return {content: data.answer, metadata: {decision: 'answer', artifacts: data.artifacts || []}};
+            const recordEscalation = (decision, data) => {
+              if (!stepDir) return '';
+              const record = {
+                version: 1,
+                correlationId,
+                step,
+                at: new Date().toISOString(),
+                question,
+                decision,
+                reason: String(data?.reason || ''),
+                owner: String(data?.owner || 'human:operator'),
+                response: data || {},
+              };
+              const target = join(stepDir, 'escalation.json');
+              const temporary = target + '.tmp-' + randomUUID();
+              writeFileSync(temporary, JSON.stringify(record, null, 2), {mode: 0o600});
+              renameSync(temporary, target);
+              return record.correlationId;
+            };
+            const stopStep = async () => {
+              if (!toolContext?.sessionID || typeof ctx.session?.interrupt !== 'function') return;
+              try {
+                await ctx.session.interrupt({sessionID: toolContext.sessionID, resume: false});
+              } catch (error) {
+                await emit('escalation.interrupt.failed', {error: String(error?.message || error)}).catch(() => {});
+              }
+            };
+            const unavailable = async reason => {
+              questionRefused = true;
+              try {
+                recordEscalation('escalate', {reason, owner: 'human:operator'});
+              } catch (error) {
+                await emit('escalation.record.failed', {error: String(error?.message || error)}).catch(() => {});
+              }
+              await emit('escalation.recorded', {decision: 'escalate', correlationId, reason}).catch(() => {});
+              await stopStep();
+              return {content: 'No answer: ' + reason + '. The step is stopped for disposition.', metadata: {decision: 'escalate', correlationId, owner: 'human:operator'}};
+            };
+            const socketPath = process.env.KLIP_HARTEBEEST_SOCKET || '';
+            const callbackToken = process.env.KLIP_HARTEBEEST_TOKEN || '';
+            if (!socketPath || !callbackToken) {
+              return unavailable('no arbiter is configured for this route');
             }
-            questionRefused = true;
-            const decision = data.decision === 'stop' ? 'stop' : 'escalate';
-            let correlationId = '';
-            try { correlationId = recordEscalation(decision, data); } catch (error) {
-              await emit('escalation.record.failed', {error: String(error?.message || error)}).catch(() => {});
+            const timeout = Number(process.env.KLIP_QUESTION_TIMEOUT_MS || '330000');
+            try {
+              const data = await postUnixJson(socketPath, '/question', callbackToken, {step, correlationId, question: input}, timeout);
+              if (data.decision === 'answer' && data.answer) {
+                try {
+                  if (stepDir) writeFileSync(join(stepDir, 'query.response.json'), JSON.stringify({version: 1, at: new Date().toISOString(), step, correlationId, request: input, response: data}, null, 2), {mode: 0o600});
+                } catch (error) {
+                  return unavailable('the arbiter answered but the answer could not be recorded: ' + String(error?.message || error));
+                }
+                return {content: data.answer, metadata: {decision: 'answer', correlationId, artifacts: data.artifacts || []}};
+              }
+              questionRefused = true;
+              const decision = data.decision === 'stop' ? 'stop' : 'escalate';
+              try {
+                recordEscalation(decision, data);
+              } catch (error) {
+                await emit('escalation.record.failed', {error: String(error?.message || error)}).catch(() => {});
+              }
+              await emit('escalation.recorded', {decision, correlationId}).catch(() => {});
+              await stopStep();
+              return {content: 'No answer: ' + (data.reason || data.decision || 'escalated') + '. The step is stopped for disposition.', metadata: {decision, correlationId, owner: data.owner || 'human:operator'}};
+            } catch (error) {
+              return unavailable('the arbiter did not answer: ' + String(error?.message || error));
             }
-            await emit('escalation.recorded', {decision, correlationId}).catch(() => {});
-            await stopStep();
-            return {content: 'No answer: ' + (data.reason || data.decision || 'escalated') + '. The step is stopped for disposition.', metadata: {decision, correlationId}};
-          } catch (error) {
-            questionRefused = true;
-            let correlationId = '';
-            try { correlationId = recordEscalation('unavailable', {reason: 'route responder did not answer: ' + String(error?.message || error), owner: ''}); } catch (recordError) {
-              await emit('escalation.record.failed', {error: String(recordError?.message || recordError)}).catch(() => {});
-            }
-            await emit('escalation.recorded', {decision: 'unavailable', correlationId}).catch(() => {});
-            await stopStep();
-            return {content: 'The route responder did not answer (' + String(error?.message || error) + '). The step is stopped; do not re-ask.', metadata: {decision: 'unavailable', correlationId}};
-          }
-        },
-      });
+          },
+        });
+      }
 
       for (const tool of editor.list()) {
         editor.update(tool.id, current => {
@@ -325,8 +409,27 @@ export default {
         if (entry.provider.id !== providerID) editor.remove(entry.provider.id);
       }
     });
-    await ctx.shell.hook('create.before', input => emit('shell.create.before', input));
+    await ctx.shell.hook('create.before', input => {
+      if (arbiterMode) throw new Error('the arbiter is read-only and may not run shell commands');
+      return emit('shell.create.before', input);
+    });
     await ctx.permission.hook('evaluate', async input => {
+      if (arbiterMode) {
+        if (input.action === 'read') {
+          if (permissionWorkspaceRead(input) || permissionArbiterRead(input)) {
+            input.effect = 'allow';
+            input.message = 'arbiter read-only evidence read';
+          } else {
+            input.effect = 'deny';
+            input.message = 'the arbiter may read only the route workspace and the evidence Hartebeest listed; protected material is refused';
+          }
+        } else {
+          input.effect = 'deny';
+          input.message = 'the arbiter is read-only and may not ' + (input.action || 'modify anything');
+        }
+        await emit('permission.evaluate', input);
+        return;
+      }
       if (input.effect === 'ask' && permissionWorkspaceRead(input)) {
         input.effect = 'allow';
         input.message = 'repository source read inside the route workspace';

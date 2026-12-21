@@ -273,17 +273,20 @@ Options that shape the child environment and its paths:
 ## The question tool
 
 A route has no interactive operator, so the built-in `question` tool would wait
-forever. Klipspringer's capture plugin replaces it with one that asks the run's
-**query responder**:
+forever. Klipspringer's capture plugin replaces it with one that routes the
+question to Hartebeest's **question callback**:
 
-- the plugin writes `question.json` in the step directory and POSTs the question
-  to the run's `/respond` endpoint (the collector, token-authenticated);
-- Klipspringer assembles the step brief, the route, the planning receipt, the
-  run journal's completed decisions and the evidence beside the step, makes one
-  bounded gateway completion and writes `query.response.json`;
-- an answer is returned to the model; an `escalate` / `stop` decision is a
-  refusal, and the plugin writes the versioned `escalation.json` record in the
-  step directory:
+- the plugin creates a correlation ID and writes `question.json` in the step
+  directory with that ID, the step and the question;
+- when Hartebeest passed a callback socket (`KLIP_HARTEBEEST_SOCKET` and
+  `KLIP_HARTEBEEST_TOKEN`), the plugin POSTs `{step, correlationId, question}` to
+  `/question` on that Unix socket. Hartebeest starts a one-shot arbiter
+  Klipspringer instance for the question and returns its decision;
+- an `answer` is written to `query.response.json` with the same correlation and
+  returned to the model. The step continues;
+- an `escalate` / `stop` decision, or a missing/unavailable arbiter, is a refusal:
+  the plugin writes the versioned `escalation.json` record in the step directory
+  with the **same** correlation ID:
 
   ```json
   {"version": 1, "correlationId": "…", "step": "planned-1", "at": "…",
@@ -293,12 +296,18 @@ forever. Klipspringer's capture plugin replaces it with one that asks the run's
 
 - the plugin then interrupts the session with `session.interrupt({resume:false})`.
   The step stops; it does not continue and ask again. A second question after a
-  refusal is refused locally, without another responder call.
-- `escalation.json` is the contract Hartebeest consumes. `question.json` and
-  `query.response.json` remain Klipspringer's private step records.
+  refusal is refused locally, without another callback.
+- with no callback socket, the question escalates directly; there is no in-step
+  model responder. `escalation.json` is the contract Hartebeest consumes.
+  `question.json` and `query.response.json` remain Klipspringer's step records.
 
-The responder has no tools and no authority: plan approval, scope, risk,
-credentials and design choices are escalated, never answered.
+The arbiter is a separate, read-only Klipspringer instance launched by
+Hartebeest. It sets `KLIP_ARBITER=1`, disables the question tool with
+`KLIP_QUESTION_DISABLED=1`, and lists its readable run/evidence trees in
+`KLIP_ARBITER_READ_PATHS`. It may read those trees and the route checkout; it
+cannot write, edit, run shell commands, ask questions, or use MCP servers. The
+arbiter has no owner authority: plan approval, scope, risk, credentials and
+design choices are escalated, never answered.
 
 ## Permission asks
 
@@ -308,11 +317,16 @@ of a non-protected file inside the route checkout is changed from `ask` to
 `allow` by the `permission.evaluate` hook. Protected paths (`.env`, `.env.*`,
 `.git`, credentials, keys and similar material) are never auto-allowed.
 
+An arbiter is stricter: every non-read action is denied, a read is allowed only
+inside the workspace or the explicit `KLIP_ARBITER_READ_PATHS` trees, and
+credentials and keys stay refused even there. The session database under the
+listed run tree is readable because it is part of the step's log.
+
 Every permission ask that remains unresolved is recorded in
 `permission.json` in the step directory, emitted as `permission.escalated`, and
 rejected through `permission.reply` with a named blocker. The step then ends;
-there is no interactive wait and no silent pending request. The route responder
-is not a permission authority and is not asked to grant permissions.
+there is no interactive wait and no silent pending request. No model—including
+the arbiter—is a permission authority.
 
 
 ## Architecture and process ownership
