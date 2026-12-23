@@ -32,6 +32,15 @@ exact instruction inventory, process identities and ownership boundaries.
 Never hide a capture gap or acknowledge an uncommitted journal write.
 Old capture formats are outside this implementation: leave them untouched.
 
+## Code retrieval
+
+`.puku.json` selects the curated documentation and source paths for puku. When
+puku is available, build or refresh the index (`puku index build` or
+`puku index refresh`) and use its code-graph and search commands (`puku query
+callers|affected|symbol|references|explain`, `lexical|exact|semantic|hybrid`)
+to inspect callers and documentation. Verify cited files before relying on an
+answer; puku is a static index, not proof of behaviour.
+
 ## Workflow
 
 Every change travels the same five steps: plan, plan review, implement, review,
