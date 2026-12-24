@@ -27,7 +27,7 @@ func TestCompiledGuardianCapturesSplitSecretsAndBinaryOutput(t *testing.T) {
 	}
 	root := t.TempDir()
 	_ = os.Chmod(root, 0700)
-	s, e := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret"}), nil)
+	s, e := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret"}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -99,7 +99,7 @@ func TestCompiledGuardianStopDrainsFinalOutput(t *testing.T) {
 	}
 	root := t.TempDir()
 	_ = os.Chmod(root, 0700)
-	s, e := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor(nil), nil)
+	s, e := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -139,7 +139,7 @@ func TestCompiledChildCannotForgeLifecycleRecords(t *testing.T) {
 	}
 	root := t.TempDir()
 	_ = os.Chmod(root, 0700)
-	store, err := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor(nil), nil)
+	store, err := journal.Create(root, "run-1", "reviewer", "host-1", redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

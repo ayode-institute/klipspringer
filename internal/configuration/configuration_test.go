@@ -8,7 +8,6 @@ package configuration
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,27 +21,14 @@ import (
 	"github.com/ayode-institute/klipspringer/owned"
 )
 
-type publisher struct {
-	rows []journal.Projection
-	fail bool
-}
-
-func (p *publisher) Publish(row journal.Projection) error {
-	if p.fail {
-		return errors.New("synthetic publication failure")
-	}
-	p.rows = append(p.rows, row)
-	return nil
-}
-func fixture(t *testing.T) (*runstore.Run, cli.Args, map[string]Input, *redact.Redactor, *publisher) {
+func fixture(t *testing.T) (*runstore.Run, cli.Args, map[string]Input, *redact.Redactor) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	p := &publisher{}
 	sanitizer := redact.NewRedactor([]string{"synthetic-secret-8153"})
-	s, err := journal.Create(root, "configuration-run", "fixture", "fixture-host", sanitizer, p)
+	s, err := journal.Create(root, "configuration-run", "fixture", "fixture-host", sanitizer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,17 +48,14 @@ func fixture(t *testing.T) (*runstore.Run, cli.Args, map[string]Input, *redact.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &runstore.Run{Store: s, Directory: d, Path: root}, args, inputs, sanitizer, p
+	return &runstore.Run{Store: s, Directory: d, Path: root}, args, inputs, sanitizer
 }
 
 func TestPublishedConfigurationLiveReadAndFrozenInputs(t *testing.T) {
-	run, args, inputs, sanitizer, p := fixture(t)
+	run, args, inputs, sanitizer := fixture(t)
 	ref, stored, err := Accept(t.Context(), run, args, inputs, sanitizer)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(p.rows) == 0 || p.rows[len(p.rows)-1].Event.Sequence != ref.Sequence || p.rows[len(p.rows)-1].Event.EventID != "configuration" {
-		t.Fatal("reference was not published")
 	}
 	read, err := Read(t.Context(), ref)
 	if err != nil || !reflect.DeepEqual(read, stored) {
@@ -108,20 +91,8 @@ func TestPublishedConfigurationLiveReadAndFrozenInputs(t *testing.T) {
 	}
 }
 
-func TestConfigurationPublicationFailureWithholdsReference(t *testing.T) {
-	run, args, inputs, sanitizer, p := fixture(t)
-	p.fail = true
-	ref, _, err := Accept(t.Context(), run, args, inputs, sanitizer)
-	if err == nil || ref.Version != 0 {
-		t.Fatal("unpublished configuration was acknowledged")
-	}
-	if _, err = os.Stat(filepath.Join(run.Path, "configuration.json")); err != nil {
-		t.Fatal("failed publication lost raw configuration")
-	}
-}
-
 func TestConfigurationReferenceFileIsClosedAndLive(t *testing.T) {
-	run, args, inputs, sanitizer, _ := fixture(t)
+	run, args, inputs, sanitizer := fixture(t)
 	ref, _, err := Accept(t.Context(), run, args, inputs, sanitizer)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +114,7 @@ func TestConfigurationReferenceFileIsClosedAndLive(t *testing.T) {
 }
 
 func TestConfigurationCorruptionAndEscapingReferencesRefuse(t *testing.T) {
-	run, args, inputs, sanitizer, _ := fixture(t)
+	run, args, inputs, sanitizer := fixture(t)
 	ref, _, err := Accept(t.Context(), run, args, inputs, sanitizer)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +142,7 @@ func TestConfigurationCorruptionAndEscapingReferencesRefuse(t *testing.T) {
 }
 
 func TestEveryConfigurationInputHasABoundedRead(t *testing.T) {
-	_, args, _, _, _ := fixture(t)
+	_, args, _, _ := fixture(t)
 	path := filepath.Join(t.TempDir(), "bounded.json")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -196,7 +167,7 @@ func TestEveryConfigurationInputHasABoundedRead(t *testing.T) {
 }
 
 func TestConfigurationCredentialKeysAndNumericMetadata(t *testing.T) {
-	run, args, inputs, _, _ := fixture(t)
+	run, args, inputs, _ := fixture(t)
 	secret := "undeclared-synthetic-credential"
 	args["parameters"] = map[string]any{
 		"authToken": secret, "nested": []any{map[string]any{"accessToken": secret, "refreshToken": secret}},

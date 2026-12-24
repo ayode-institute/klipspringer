@@ -357,6 +357,20 @@ func testRealOwnedRuntimeCapturesAndDrains(t *testing.T, jsonLaunch, storageV2 b
 	for _, row := range history {
 		kinds[row.Kind] = true
 	}
+	if kinds["blesbok.projection.replay"] {
+		t.Fatal("gateway teardown emitted blesbok.projection.replay")
+	}
+	if e := filepath.WalkDir(mount, func(path string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if d.IsDir() && d.Name() == "projection-v1" {
+			return fmt.Errorf("legacy projection written under the mount: %s", path)
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
 	for _, kind := range []string{"tool.execute.before", "tool.execute.after", "model.http.response", "session.context", "shell.output", "run.completed", "attachment", "session.generate", "session.compaction", "blesbok.event"} {
 		if !kinds[kind] {
 			t.Errorf("missing %s; kinds=%v", kind, kinds)

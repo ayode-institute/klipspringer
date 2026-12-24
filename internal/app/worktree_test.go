@@ -146,7 +146,7 @@ func main() {
 	if err := os.Mkdir(raw, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := journal.Create(raw, "worktree-1", "probe", "fixture-host", redact.NewRedactor(nil), nil)
+	store, err := journal.Create(raw, "worktree-1", "probe", "fixture-host", redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

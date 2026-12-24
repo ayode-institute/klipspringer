@@ -24,28 +24,7 @@ import (
 	"time"
 )
 
-type publication struct {
-	mu           sync.Mutex
-	failSequence int64
-	rows         map[int64]string
-}
-
-func (p *publication) Publish(r journal.Projection) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if r.Event.Sequence == p.failSequence {
-		return journal.ErrProjection
-	}
-	if p.rows == nil {
-		p.rows = map[int64]string{}
-	}
-	if old, ok := p.rows[r.Event.Sequence]; ok && old != r.Reference.SHA256 {
-		return journal.ErrConflict
-	}
-	p.rows[r.Event.Sequence] = r.Reference.SHA256
-	return nil
-}
-func fixture(t *testing.T, base string) (*Engine, *journal.Store, *publication, *artifact.Grants, string) {
+func fixture(t *testing.T, base string) (*Engine, *journal.Store, *artifact.Grants, string) {
 	t.Helper()
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0700)
@@ -56,8 +35,7 @@ func fixture(t *testing.T, base string) (*Engine, *journal.Store, *publication, 
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { g.Close() })
-	p := &publication{}
-	s, e := journal.Create(dir, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret"}), p)
+	s, e := journal.Create(dir, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret"}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -66,7 +44,7 @@ func fixture(t *testing.T, base string) (*Engine, *journal.Store, *publication, 
 	if e != nil {
 		t.Fatal(e)
 	}
-	return engine, s, p, g, dir
+	return engine, s, g, dir
 }
 func TestReconciliationRestoresHistoryAndShellCursor(t *testing.T) {
 	var mu sync.Mutex
@@ -95,7 +73,7 @@ func TestReconciliationRestoresHistoryAndShellCursor(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(v)
 	}))
 	defer server.Close()
-	e, s, p, g, dir := fixture(t, server.URL)
+	e, s, g, dir := fixture(t, server.URL)
 	if err := e.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +82,7 @@ func TestReconciliationRestoresHistoryAndShellCursor(t *testing.T) {
 		t.Fatal("snapshot redaction or number corrupted")
 	}
 	_ = s.Close()
-	again, err := journal.Open(dir, redact.NewRedactor([]string{"fixture-secret"}), p)
+	again, err := journal.Open(dir, redact.NewRedactor([]string{"fixture-secret"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +112,7 @@ func TestSessionCursorCycleRefused(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}, "cursor": map[string]any{"next": next}})
 	}))
 	defer server.Close()
-	e, _, _, _, _ := fixture(t, server.URL)
+	e, _, _, _ := fixture(t, server.URL)
 	if err := e.Reconcile(context.Background()); !errors.Is(err, ErrHistory) {
 		t.Fatal("cursor cycle accepted", err)
 	}
@@ -157,7 +135,7 @@ func TestShellCursorRegressionAndStallRefused(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(v)
 			}))
 			defer server.Close()
-			e, _, _, _, _ := fixture(t, server.URL)
+			e, _, _, _ := fixture(t, server.URL)
 			if err := e.Reconcile(context.Background()); !errors.Is(err, ErrHistory) {
 				t.Fatal("bad shell cursor accepted", err)
 			}
@@ -174,19 +152,17 @@ func TestAttachmentRetryRepairsBeforeSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	e, s, p, _, _ := fixture(t, "http://127.0.0.1:1")
+	e, s, _, _ := fixture(t, "http://127.0.0.1:1")
 	e.grants = g
-	p.failSequence = 2
 	data := map[string]any{"outputPath": file}
-	if _, err = e.Emit("tool.result", data, "tool-1"); !errors.Is(err, journal.ErrProjection) {
-		t.Fatal("attachment failure acknowledged", err)
+	if _, err = e.Emit("tool.result", data, "tool-1"); err != nil {
+		t.Fatal("attachment failed", err)
 	}
-	p.failSequence = 0
 	if _, err = e.Emit("tool.result", data, "tool-1"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.History()
-	if err != nil || len(rows) != 2 || len(p.rows) != 2 {
+	if err != nil || len(rows) != 2 {
 		t.Fatal("retry duplicated evidence", rows, err)
 	}
 	if rows[1].Kind != "attachment" {
@@ -208,7 +184,7 @@ func TestConcurrentHooksAndSnapshots(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
 	}))
 	defer server.Close()
-	e, s, _, _, _ := fixture(t, server.URL)
+	e, s, _, _ := fixture(t, server.URL)
 	var wg sync.WaitGroup
 	for n := 0; n < 20; n++ {
 		wg.Add(1)
@@ -245,7 +221,7 @@ func TestSlowPollingDoesNotBlockDurableHook(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
 	}))
 	defer server.Close()
-	e, _, _, _, _ := fixture(t, server.URL)
+	e, _, _, _ := fixture(t, server.URL)
 	reconciled := make(chan error, 1)
 	go func() { reconciled <- e.Reconcile(context.Background()) }()
 	<-entered
@@ -284,7 +260,7 @@ func TestContextHistoryReadsAttachmentOncePerEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer grants.Close()
-	e, s, _, _, _ := fixture(t, "http://127.0.0.1:1")
+	e, s, _, _ := fixture(t, "http://127.0.0.1:1")
 	count := &countingGrant{real: grants}
 	e.grants = count
 	messages := []any{}

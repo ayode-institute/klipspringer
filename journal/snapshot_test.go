@@ -21,8 +21,7 @@ import (
 )
 
 func TestSnapshotExactlyOnceRedactionAndRestart(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	previous := []byte(nil)
 	count := 0
 	for n := 0; n < 5; n++ {
@@ -52,7 +51,7 @@ func TestSnapshotExactlyOnceRedactionAndRestart(t *testing.T) {
 	if e := s.Close(); e != nil {
 		t.Fatal(e)
 	}
-	reopened, e := Open(path, redact.NewRedactor([]string{"test-secret-token"}), p)
+	reopened, e := Open(path, redact.NewRedactor([]string{"test-secret-token"}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -75,11 +74,10 @@ func TestSnapshotExactlyOnceRedactionAndRestart(t *testing.T) {
 	}
 }
 func TestAttachmentRetryDoesNotAllocateAgain(t *testing.T) {
-	p := &fakePublisher{fail: true}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	raw := []byte(strings.Repeat("ordinary", 600000) + "test-secret-token")
 	seq, e := s.Attachment("/fixture", raw)
-	if seq != 1 || !errors.Is(e, ErrProjection) {
+	if seq != 1 || e != nil {
 		t.Fatal(seq, e)
 	}
 	sizes := func() int64 {
@@ -100,7 +98,6 @@ func TestAttachmentRetryDoesNotAllocateAgain(t *testing.T) {
 	if before < 4<<20 {
 		t.Fatal("large attachment fixture did not allocate expected payload", before)
 	}
-	p.fail = false
 	seq, e = s.Attachment("/fixture", raw)
 	if seq != 1 || e != nil || sizes() != before {
 		t.Fatal("retry duplicated payload", seq, e, sizes(), before)
@@ -119,8 +116,7 @@ func TestAttachmentRetryDoesNotAllocateAgain(t *testing.T) {
 }
 
 func TestRawReplayRefusesMissingSnapshotPredecessor(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	first := map[string]any{"stable": strings.Repeat("x", 3000), "value": json.Number("1")}
 	previous, count, e := s.Snapshot("/api/history", nil, 0, first, "first")
 	if e != nil {
@@ -140,7 +136,7 @@ func TestRawReplayRefusesMissingSnapshotPredecessor(t *testing.T) {
 	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
-	good, e := Open(path, redact.NewRedactor(nil), p)
+	good, e := Open(path, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal("valid twin", e)
 	}
@@ -164,14 +160,10 @@ func TestRawReplayRefusesMissingSnapshotPredecessor(t *testing.T) {
 	if e = os.WriteFile(file, append(bytes.Join(rows, []byte{'\n'}), '\n'), 0600); e != nil {
 		t.Fatal(e)
 	}
-	before := p.calls
-	bad, e := Open(path, redact.NewRedactor(nil), p)
+	bad, e := Open(path, redact.NewRedactor(nil))
 	if e == nil {
 		bad.Close()
 		t.Fatal("snapshot without predecessor accepted")
-	}
-	if p.calls != before {
-		t.Fatal("invalid history projected")
 	}
 }
 
@@ -184,7 +176,7 @@ func TestUnsupportedHistoryIsUntouched(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(path, "manifest.json"), original, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if s, e := Open(path, redact.NewRedactor(nil), &fakePublisher{}); e == nil {
+	if s, e := Open(path, redact.NewRedactor(nil)); e == nil {
 		s.Close()
 		t.Fatal("historical format adopted")
 	}
@@ -202,8 +194,7 @@ func TestUnsupportedHistoryIsUntouched(t *testing.T) {
 }
 
 func TestSnapshotAdmissionRejectsStaleBaseAndUntrustedEnvelope(t *testing.T) {
-	p := &fakePublisher{}
-	s, _ := fixture(t, p)
+	s, _ := fixture(t)
 	previous, count, e := s.Snapshot("/api/history", nil, 0, map[string]any{"body": "first"}, "one")
 	if e != nil {
 		t.Fatal(e)
@@ -222,8 +213,7 @@ func TestSnapshotAdmissionRejectsStaleBaseAndUntrustedEnvelope(t *testing.T) {
 func TestAttachmentCorruptionRefusesReplayAndRestart(t *testing.T) {
 	for _, mode := range []string{"changed", "missing", "symlink"} {
 		t.Run(mode, func(t *testing.T) {
-			p := &fakePublisher{}
-			s, path := fixture(t, p)
+			s, path := fixture(t)
 			if _, e := s.Attachment("fixture", []byte(strings.Repeat("attachment-data", 1000))); e != nil {
 				t.Fatal(e)
 			}
@@ -257,17 +247,13 @@ func TestAttachmentCorruptionRefusesReplayAndRestart(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			p.calls = 0
 			if e := s.Replay(); e == nil {
 				t.Fatal("corrupt attachment replayed")
-			}
-			if p.calls != 0 {
-				t.Fatal("published corrupt attachment")
 			}
 			if e := s.Close(); e != nil {
 				t.Fatal(e)
 			}
-			if reopened, e := Open(path, redact.NewRedactor(nil), p); e == nil {
+			if reopened, e := Open(path, redact.NewRedactor(nil)); e == nil {
 				reopened.Close()
 				t.Fatal("reopened corrupt attachment")
 			}
@@ -275,13 +261,12 @@ func TestAttachmentCorruptionRefusesReplayAndRestart(t *testing.T) {
 	}
 }
 func TestEventIdentityIncludesKindAfterRestart(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	if _, e := s.Emit("first", "value", "identity"); e != nil {
 		t.Fatal(e)
 	}
 	s.Close()
-	next, e := Open(path, redact.NewRedactor(nil), p)
+	next, e := Open(path, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -298,22 +283,21 @@ func TestEventIdentityIncludesKindAfterRestart(t *testing.T) {
 }
 
 func TestMalformedStructuredEventRefusesBeforePersistence(t *testing.T) {
-	p := &fakePublisher{}
-	s, _ := fixture(t, p)
+	s, _ := fixture(t)
 	malformed := string([]byte{0xff, 0xfe})
 	if _, e := s.Emit("tool.result", map[string]any{"output": malformed}, "bad"); e == nil {
 		t.Fatal("malformed UTF-8 accepted")
 	}
 	rows, e := s.History()
-	if e != nil || len(rows) != 0 || p.calls != 0 {
-		t.Fatal("malformed input produced evidence", rows, e, p.calls)
+	if e != nil || len(rows) != 0 {
+		t.Fatal("malformed input produced evidence", rows, e)
 	}
 	if _, e := s.Emit("tool.result", map[string]any{"output": "valid"}, "good"); e != nil {
 		t.Fatal("valid recovery", e)
 	}
 }
 func TestUnchangedPayloadBytesAndDigestPreserved(t *testing.T) {
-	s, _ := fixture(t, &fakePublisher{})
+	s, _ := fixture(t)
 	b := []byte(strings.Repeat("ordinary UTF-8 λ", 10000))
 	ref, e := s.PayloadBytes(b)
 	if e != nil {

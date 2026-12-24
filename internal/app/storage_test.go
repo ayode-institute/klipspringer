@@ -87,7 +87,7 @@ func TestStorageV2WritesLocalStateAndTelemetryOnly(t *testing.T) {
 	if err := os.Chmod(runDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := journal.Create(runDir, "storage-v2-run", "reviewer", "fixture-host", redact.NewRedactor(nil), nil)
+	store, err := journal.Create(runDir, "storage-v2-run", "reviewer", "fixture-host", redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

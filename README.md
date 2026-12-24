@@ -604,7 +604,8 @@ snapshot. Missing predecessors, wrong hashes and stale snapshot writers refuse.
 The optional live alias is a local symlink under `<state-root>/live/`; it is
 verified on creation and removed only if its exact owned target still matches.
 Crashed-run aliases may remain; verify host, PID, start ticks and boot ID before
-cleanup. Blesbok keeps ownership of its own storage format and replayer.
+cleanup. Blesbok keeps ownership of its own raw storage format; it no longer
+publishes a per-run projection.
 
 ## Correlation and reconstruction
 
@@ -632,7 +633,8 @@ Plugin events use a stable UUID across retries and wait for an acknowledgement.
 The raw record and any referenced payload are fsynced before acknowledgement.
 Repeated IDs/content return the original sequence; ID reuse with different content
 is rejected. The journal reconstructs deduplication and shell cursors on reopening.
-An exclusive advisory lock prevents two collectors or replay from writing one run.
+An exclusive advisory lock prevents two collectors from writing one run or
+validating a run while it remains open.
 
 Raw write/redaction failures stop acceptance and cause supervisor shutdown. A
 registry or mount failure no longer gates capture acknowledgement: the raw event
@@ -645,21 +647,18 @@ delta. A plugin cannot continue normally after its bounded acknowledgement retri
 fail. A process killed between an external action and its result hook can leave an
 unmatched tool call.
 
-After the run stops, validate Klipspringer's raw journal and let Blesbok replay its
-own records:
+After the run stops, validate Klipspringer's raw journal read-only:
 
 ```sh
-klipspringer replay --run-dir "$root/raw/<klipspringer-run>" --sassaby-root "$root/sassaby"
-blesbok replay --run-dir "$root/raw/<blesbok-run>" --sassaby-root "$root/sassaby"
+klipspringer verify --run-dir "$root/raw/<klipspringer-run>"
 ```
 
-Each replayer owns its journal format. Klipspringer replay validates sequence,
-identity, configuration, attachment and large-payload hashes and can be repeated
-without writing anything. Corruption is an error; no automatic tail truncation is
-done. Unpublished atomic-write temporary remnants are unpublished files, not
-acknowledged events. Keep them for forensic inspection after a crash. Keep raw
-data and the Sassaby backing source in backups. There is no automatic
-retention/deletion policy.
+Klipspringer verify validates sequence, identity, configuration, attachment and
+large-payload hashes and writes nothing. Corruption is an error; no automatic
+tail truncation is done. Unpublished atomic-write temporary remnants are
+unpublished files, not acknowledged events. Keep them for forensic inspection
+after a crash. Keep raw data in backups. There is no automatic retention/deletion
+policy.
 
 `collect --run-dir ... --sassaby-root ... --opencode-url ... --port ...
 --registry-leaf ... --step ...` reopens an

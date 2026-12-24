@@ -38,7 +38,7 @@ func TestRealNativeHistorySurvivesServerRestart(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	store, e := journal.Create(raw, "retention-1", "fixture", "fixture-host", redact.NewRedactor([]string{"retention-password"}), nil)
+	store, e := journal.Create(raw, "retention-1", "fixture", "fixture-host", redact.NewRedactor([]string{"retention-password"}))
 	if e != nil {
 		t.Fatal(e)
 	}

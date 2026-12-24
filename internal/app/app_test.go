@@ -34,7 +34,7 @@ func instructionFixture(t *testing.T) (string, []byte) {
 	_ = os.WriteFile(path, raw, 0600)
 	return path, raw
 }
-func TestCompiledPrepareAndReplayWithoutPython(t *testing.T) {
+func TestCompiledPrepareAndVerifyWithoutPython(t *testing.T) {
 	binary := os.Getenv("KLIP_BINARY")
 	if !filepath.IsAbs(binary) {
 		t.Skip("requires compiled Go CLI")
@@ -67,10 +67,10 @@ func TestCompiledPrepareAndReplayWithoutPython(t *testing.T) {
 	if e != nil || !bytes.Equal(copied, raw) {
 		t.Fatal("snapshot modified", e)
 	}
-	cmd = exec.Command(binary, "replay", "--run-dir", receipt["runDir"].(string), "--sassaby-root", mount)
+	cmd = exec.Command(binary, "verify", "--run-dir", receipt["runDir"].(string))
 	cmd.Env = []string{"PATH=/no-interpreters", "HOME=" + root}
 	if b, e = cmd.CombinedOutput(); e != nil {
-		t.Fatal("Go-only replay", e, string(b))
+		t.Fatal("Go-only verify", e, string(b))
 	}
 }
 func TestPrepareRefusesTargetStateAndExtraInstructions(t *testing.T) {
