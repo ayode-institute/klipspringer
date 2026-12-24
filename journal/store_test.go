@@ -21,81 +21,32 @@ import (
 	"github.com/ayode-institute/klipspringer/rawjson"
 )
 
-type fakePublisher struct {
-	rows     map[string]Projection
-	fail     bool
-	calls    int
-	conflict bool
-}
-
-func (p *fakePublisher) Publish(row Projection) error {
-	p.calls++
-	if p.fail {
-		return ErrProjection
-	}
-	if p.conflict {
-		return ErrConflict
-	}
-	if p.rows == nil {
-		p.rows = map[string]Projection{}
-	}
-	if old, ok := p.rows[row.Event.EventID]; ok && old.Reference.SHA256 != row.Reference.SHA256 {
-		return ErrConflict
-	}
-	p.rows[row.Event.EventID] = row
-	return nil
-}
-func fixture(t *testing.T, p Publisher) (*Store, string) {
+func fixture(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := t.TempDir()
 	if e := os.Chmod(path, 0700); e != nil {
 		t.Fatal(e)
 	}
-	s, e := Create(path, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"test-secret-token"}), p)
+	s, e := Create(path, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"test-secret-token"}))
 	if e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { s.Close() })
 	return s, path
 }
-func TestRawBeforeProjectionAndIdempotentRepair(t *testing.T) {
-	p := &fakePublisher{fail: true}
-	s, path := fixture(t, p)
+func TestRawEventIsRetainedAndIdempotent(t *testing.T) {
+	s, _ := fixture(t)
 	seq, e := s.Emit("tool.result", map[string]any{"body": "value"}, "event-1")
-	if seq != 1 || !errors.Is(e, ErrProjection) {
-		t.Fatalf("failed projection acknowledged: %d %v", seq, e)
-	}
-	if _, e = os.Stat(filepath.Join(path, "projection-failed.json")); e != nil {
-		t.Fatal("missing durable marker", e)
+	if seq != 1 || e != nil {
+		t.Fatalf("emit = %d %v", seq, e)
 	}
 	body, e := s.Read(1)
 	if e != nil || body.(map[string]any)["body"] != "value" {
 		t.Fatal("raw not retained", e)
 	}
-	if len(p.rows) != 0 {
-		t.Fatal("failed publication fabricated")
-	}
-	p.fail = false
 	seq, e = s.Emit("tool.result", map[string]any{"body": "value"}, "event-1")
-	if seq != 1 || e != nil || len(p.rows) != 1 || p.calls != 2 {
-		t.Fatal("retry did not repair exactly one publication", seq, e, len(p.rows), p.calls)
-	}
-	if len(s.events) != 1 {
-		t.Fatal("raw duplicated")
-	}
-	if _, e = os.Stat(filepath.Join(path, "projection-failed.json")); !os.IsNotExist(e) {
-		t.Fatal("repaired retry left failure marker", e)
-	}
-	for _, row := range p.rows {
-		if row.Reference.Length >= 4096 {
-			t.Fatal("registry contains payload")
-		}
-	}
-	if e = s.Replay(); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = os.Stat(filepath.Join(path, "projection-failed.json")); !os.IsNotExist(e) {
-		t.Fatal("successful replay left marker", e)
+	if seq != 1 || e != nil || len(s.events) != 1 {
+		t.Fatal("retry duplicated raw", seq, e, len(s.events))
 	}
 	if _, e = s.Emit("tool.result", map[string]any{"body": "different"}, "event-1"); !errors.Is(e, ErrConflict) {
 		t.Fatal("conflicting ID accepted", e)
@@ -104,52 +55,8 @@ func TestRawBeforeProjectionAndIdempotentRepair(t *testing.T) {
 		t.Fatal("conflict wrote raw")
 	}
 }
-func TestRestartReplaysProjectionFailureWithoutRawDuplication(t *testing.T) {
-	p := &fakePublisher{fail: true}
-	s, path := fixture(t, p)
-	if _, e := s.Emit("event", json.Number("9007199254740993"), "event-1"); !errors.Is(e, ErrProjection) {
-		t.Fatal(e)
-	}
-	if e := s.Close(); e != nil {
-		t.Fatal(e)
-	}
-	p.fail = false
-	reopened, e := Open(path, redact.NewRedactor(nil), p)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer reopened.Close()
-	if len(reopened.events) != 1 {
-		t.Fatal("lost committed raw")
-	}
-	if e = reopened.Replay(); e != nil || len(p.rows) != 1 {
-		t.Fatal("repair failed", e)
-	}
-	value, e := reopened.Read(1)
-	if e != nil || value != json.Number("9007199254740993") {
-		t.Fatal("integer corrupted", value, e)
-	}
-}
-func TestConflictingProjectionRemainsFailure(t *testing.T) {
-	p := &fakePublisher{conflict: true}
-	s, path := fixture(t, p)
-	if _, e := s.Emit("event", "value", "id"); !errors.Is(e, ErrProjection) {
-		t.Fatal("conflict acknowledged", e)
-	}
-	if e := s.Replay(); !errors.Is(e, ErrProjection) {
-		t.Fatal("conflict replay acknowledged", e)
-	}
-	if _, e := os.Stat(filepath.Join(path, "projection-failed.json")); e != nil {
-		t.Fatal("conflict marker lost", e)
-	}
-	p.conflict = false
-	if e := s.Replay(); e != nil {
-		t.Fatal("valid repair", e)
-	}
-}
 func TestBoundedPackingRolloverAndRedaction(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	large := strings.Repeat("x", SegmentBytes+97) + "test-secret-token"
 	if _, e := s.Emit("body", map[string]any{"value": large, "access_tokens": "sensitive", "input_tokens": json.Number("9007199254740993")}, "big"); e != nil {
 		t.Fatal(e)
@@ -187,7 +94,7 @@ func TestBoundedPackingRolloverAndRedaction(t *testing.T) {
 	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
-	again, e := Open(path, redact.NewRedactor(nil), p)
+	again, e := Open(path, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -195,20 +102,18 @@ func TestBoundedPackingRolloverAndRedaction(t *testing.T) {
 	if len(again.events) != 131 {
 		t.Fatal("reopen lost sequence")
 	}
-	if e = again.Replay(); e != nil || len(p.rows) != 131 {
+	if e = again.Replay(); e != nil {
 		t.Fatal("replay", e)
 	}
 }
 func TestTornOrCorruptRawRefusesBeforeProjection(t *testing.T) {
 	for _, mode := range []string{"journal-tail", "payload-hash", "journal-hash", "payload-symlink"} {
 		t.Run(mode, func(t *testing.T) {
-			p := &fakePublisher{}
-			s, path := fixture(t, p)
+			s, path := fixture(t)
 			if _, e := s.Emit("event", strings.Repeat("content", 2000), "id"); e != nil {
 				t.Fatal(e)
 			}
 			s.Close()
-			p.calls = 0
 			j := filepath.Join(path, "journal", "s000000000000.jsonl")
 			v := filepath.Join(path, "payload", "s000000000000.bin")
 			switch mode {
@@ -239,23 +144,18 @@ func TestTornOrCorruptRawRefusesBeforeProjection(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if next, e := Open(path, redact.NewRedactor(nil), p); e == nil {
+			if next, e := Open(path, redact.NewRedactor(nil)); e == nil {
 				next.Close()
 				t.Fatal("corruption accepted")
-			}
-			if p.calls != 0 {
-				t.Fatal("published before validation")
 			}
 		})
 	}
 }
 func TestLiveCorruptionBlocksReplay(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	if _, e := s.Emit("event", strings.Repeat("content", 2000), "id"); e != nil {
 		t.Fatal(e)
 	}
-	p.calls = 0
 	f, e := os.OpenFile(filepath.Join(path, "journal", "s000000000000.jsonl"), os.O_WRONLY, 0600)
 	if e != nil {
 		t.Fatal(e)
@@ -265,13 +165,9 @@ func TestLiveCorruptionBlocksReplay(t *testing.T) {
 	if e = s.Replay(); e == nil {
 		t.Fatal("corrupt live journal replayed")
 	}
-	if p.calls != 0 {
-		t.Fatal("publication before all raw checks")
-	}
 }
 func TestConcurrentWritersSerializeAndRestart(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {
 		wg.Add(1)
@@ -283,15 +179,15 @@ func TestConcurrentWritersSerializeAndRestart(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if len(s.events) != 32 || len(p.rows) != 32 {
+	if len(s.events) != 32 {
 		t.Fatal("lost writes")
 	}
-	if second, e := Open(path, redact.NewRedactor(nil), p); e == nil {
+	if second, e := Open(path, redact.NewRedactor(nil)); e == nil {
 		second.Close()
 		t.Fatal("second writer accepted")
 	}
 	s.Close()
-	again, e := Open(path, redact.NewRedactor(nil), p)
+	again, e := Open(path, redact.NewRedactor(nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -301,8 +197,7 @@ func TestConcurrentWritersSerializeAndRestart(t *testing.T) {
 	}
 }
 func TestParentReplacementCannotAcknowledge(t *testing.T) {
-	p := &fakePublisher{}
-	s, path := fixture(t, p)
+	s, path := fixture(t)
 	moved := path + "-moved"
 	t.Cleanup(func() { os.RemoveAll(moved) })
 	if e := os.Rename(path, moved); e != nil {
@@ -314,9 +209,6 @@ func TestParentReplacementCannotAcknowledge(t *testing.T) {
 	if _, e := s.Emit("event", "value", "id"); e == nil {
 		t.Fatal("replaced root acknowledged")
 	}
-	if len(p.rows) != 0 {
-		t.Fatal("replaced root published")
-	}
 	names, e := os.ReadDir(path)
 	if e != nil || len(names) != 0 {
 		t.Fatal("write escaped into replacement", e)
@@ -324,15 +216,14 @@ func TestParentReplacementCannotAcknowledge(t *testing.T) {
 }
 
 func TestInvalidKindCannotCommitRawOrPayload(t *testing.T) {
-	pub := &fakePublisher{}
-	s, path := fixture(t, pub)
+	s, path := fixture(t)
 	for _, kind := range []string{"bad/kind", "bad:kind", ".bad", "bad kind"} {
 		if n, err := s.Emit(kind, map[string]any{"body": strings.Repeat("x", 20000)}, "bad-id"); err == nil || n != 0 {
 			t.Fatal("invalid kind accepted", n, err)
 		}
 	}
-	if len(s.events) != 0 || pub.calls != 0 {
-		t.Fatal("invalid kind persisted or projected")
+	if len(s.events) != 0 {
+		t.Fatal("invalid kind persisted")
 	}
 	for _, dir := range []string{"journal", "payload"} {
 		entries, err := os.ReadDir(filepath.Join(path, dir))
@@ -346,8 +237,7 @@ func TestInvalidKindCannotCommitRawOrPayload(t *testing.T) {
 }
 
 func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
-	publisher := &fakePublisher{}
-	store, directory := fixture(t, publisher)
+	store, directory := fixture(t)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +256,7 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 	if err = os.Remove(filepath.Join(directory, ".lock")); err != nil {
 		t.Fatal(err)
 	}
-	if opened, err := Open(directory, redact.NewRedactor(nil), publisher); err == nil {
+	if opened, err := Open(directory, redact.NewRedactor(nil)); err == nil {
 		opened.Close()
 		t.Fatal("historical projection accepted")
 	}
@@ -374,7 +264,7 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 		t.Fatal("old run modified", err)
 	}
 	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(old, after) || publisher.calls != 0 {
+	if err != nil || !bytes.Equal(old, after) {
 		t.Fatal("refusal changed evidence", err)
 	}
 }
@@ -382,7 +272,7 @@ func TestUnsupportedProjectionMarkerRefusesBeforeMutation(t *testing.T) {
 // A new run has no registry projection to version. The raw journal is the
 // authority, and the manifest must say so by carrying no projection marker.
 func TestManifestOmitsRegistryProjectionVersion(t *testing.T) {
-	store, directory := fixture(t, &fakePublisher{})
+	store, directory := fixture(t)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -398,8 +288,7 @@ func TestManifestOmitsRegistryProjectionVersion(t *testing.T) {
 // A run captured before the storage reset still carries the old marker. It must
 // remain readable; the marker is accepted but never required.
 func TestLegacyProjectionMarkerStillOpens(t *testing.T) {
-	publisher := &fakePublisher{}
-	store, directory := fixture(t, publisher)
+	store, directory := fixture(t)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +308,7 @@ func TestLegacyProjectionMarkerStillOpens(t *testing.T) {
 	if err = os.Remove(filepath.Join(directory, ".lock")); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := Open(directory, redact.NewRedactor(nil), publisher)
+	opened, err := Open(directory, redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatalf("legacy run refused: %v; old manifest was %s", err, body)
 	}
@@ -431,8 +320,7 @@ func TestLegacyProjectionMarkerStillOpens(t *testing.T) {
 // This is the contract the per-agent writers rely on to prove a leaf row and a
 // journal row describe the same payload.
 func TestPayloadDigestNamesTheJournaledBytes(t *testing.T) {
-	publisher := &fakePublisher{}
-	store, _ := fixture(t, publisher)
+	store, _ := fixture(t)
 	payload := map[string]any{"tool": "grep", "input": map[string]any{"pattern": "needle", "limit": json.Number("20")}}
 	sequence, err := store.Emit("tool.execute.before", payload, "tool-before")
 	if err != nil {
@@ -462,8 +350,7 @@ func TestPayloadDigestNamesTheJournaledBytes(t *testing.T) {
 // turns every frame into a journal transaction. They must still be readable by a
 // second reader immediately, and the decisions around them must still be synced.
 func TestStreamRowsAreWrittenWithoutASync(t *testing.T) {
-	publisher := &fakePublisher{rows: map[string]Projection{}}
-	store, dir := fixture(t, publisher)
+	store, dir := fixture(t)
 	stream, err := store.Emit("blesbok.event", map[string]any{"sse": "frame"}, "event-1")
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +365,7 @@ func TestStreamRowsAreWrittenWithoutASync(t *testing.T) {
 
 	// Both kinds are part of the record once written: the stream row skips the
 	// sync, and nothing about the decision row changes.
-	reader, err := Open(dir, redact.NewRedactor(nil), nil)
+	reader, err := Open(dir, redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

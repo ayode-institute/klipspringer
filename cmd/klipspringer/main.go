@@ -109,8 +109,8 @@ func mainCode(argv []string) int {
 		e = app.Capture(ctx, a)
 	case "collect":
 		e = app.Collect(ctx, a)
-	case "replay":
-		e = app.Replay(ctx, a)
+	case "verify":
+		e = app.Verify(ctx, a)
 	default:
 		e = app.ErrOperation
 	}

@@ -5,8 +5,7 @@
 // https://ayode.institute
 
 // Package journal persists redacted raw events. The raw journal is authoritative;
-// a caller may configure an optional publisher for its own projection, but
-// Klipspringer no longer publishes a capture projection into Sassaby.
+// no capture projection is published.
 package journal
 
 import (
@@ -39,9 +38,6 @@ const SegmentRecords = 64
 
 // ErrRaw reports that the raw journal could not be written or verified; raw remains the authority.
 var ErrRaw = errors.New("raw journal integrity or persistence failure")
-
-// ErrProjection reports that publication failed while the raw event was retained.
-var ErrProjection = errors.New("registry publication failed; raw retained")
 
 // ErrConflict reports that an event identifier was reused with different content.
 var ErrConflict = errors.New("event identifier reused with different content")
@@ -107,30 +103,11 @@ type Reference struct {
 	ArtifactVersion string `json:"artifactVersion"`
 }
 
-// Projection is one retained event together with the artifact that carries it.
-// It is the only publication input the journal supplies: mapping a projection
-// into a caller's own record format belongs to that caller.
-type Projection struct {
-	Event     Event
-	Reference Reference
-	// Body is the event's canonical decoded data, resolved from the event's
-	// inline bytes or its retained payload segment.
-	Body []byte
-}
-
 // Redactor is the caller's redaction mechanism. The journal refuses a nil one.
 type Redactor interface {
 	Bytes([]byte) []byte
 	Clean(any) (any, error)
 }
-
-// Publisher must verify a duplicate publication or repair its absence before returning nil.
-// It must never overwrite a conflicting row. The implementation owns its pinned mount.
-type Publisher interface{ Publish(Projection) error }
-
-// BatchPublisher may publish retained history in one checked pass. A publisher
-// that does not implement it is replayed projection by projection.
-type BatchPublisher interface{ Replay([]Projection) error }
 
 type retained struct {
 	event     Event
@@ -146,7 +123,6 @@ type Store struct {
 	path                  string
 	meta                  Manifest
 	redactor              Redactor
-	publisher             Publisher
 	events                []retained
 	ids                   map[string]int
 	snapshotHeads         map[string]string
@@ -154,7 +130,6 @@ type Store struct {
 	payloadBytes          int64
 	failed                error
 	closed                bool
-	pending               bool
 }
 
 func sum(b []byte) string { x := sha256.Sum256(b); return hex.EncodeToString(x[:]) }
@@ -210,7 +185,7 @@ func decodeEvent(b []byte) (Event, error) {
 
 // Create starts a new run's journal under directory, taking the run lock and writing the manifest before
 // any event is accepted.
-func Create(directory, runID, role, host string, r Redactor, p Publisher) (*Store, error) {
+func Create(directory, runID, role, host string, r Redactor) (*Store, error) {
 	if !identifier.MatchString(runID) || !identifier.MatchString(role) || !identifier.MatchString(host) || r == nil {
 		return nil, ErrRaw
 	}
@@ -246,7 +221,7 @@ func Create(directory, runID, role, host string, r Redactor, p Publisher) (*Stor
 		d.Close()
 		return nil, e
 	}
-	return openLocked(directory, d, lock, meta, r, p)
+	return openLocked(directory, d, lock, meta, r)
 }
 func readManifest(d *owned.Directory) (Manifest, []byte, error) {
 	var meta Manifest
@@ -273,7 +248,7 @@ func readManifest(d *owned.Directory) (Manifest, []byte, error) {
 }
 
 // Open opens an existing run's journal and verifies its manifest and segments.
-func Open(directory string, r Redactor, p Publisher) (*Store, error) {
+func Open(directory string, r Redactor) (*Store, error) {
 	if r == nil {
 		return nil, ErrRaw
 	}
@@ -298,9 +273,9 @@ func Open(directory string, r Redactor, p Publisher) (*Store, error) {
 		d.Close()
 		return nil, ErrRaw
 	}
-	return openLocked(directory, d, lock, meta, r, p)
+	return openLocked(directory, d, lock, meta, r)
 }
-func openLocked(path string, d *owned.Directory, lock *os.File, meta Manifest, r Redactor, p Publisher) (*Store, error) {
+func openLocked(path string, d *owned.Directory, lock *os.File, meta Manifest, r Redactor) (*Store, error) {
 	j, e := d.Child("journal")
 	if e != nil {
 		lock.Close()
@@ -314,19 +289,10 @@ func openLocked(path string, d *owned.Directory, lock *os.File, meta Manifest, r
 		d.Close()
 		return nil, e
 	}
-	s := &Store{dir: d, journal: j, payload: payload, lock: lock, path: path, meta: meta, redactor: r, publisher: p, ids: map[string]int{}}
+	s := &Store{dir: d, journal: j, payload: payload, lock: lock, path: path, meta: meta, redactor: r, ids: map[string]int{}}
 	if e = s.load(); e != nil {
 		s.Close()
 		return nil, e
-	}
-	if s.publisher != nil {
-		if marker, err := s.dir.OpenFile("projection-failed.json", os.O_RDONLY); err == nil {
-			marker.Close()
-			s.pending = true
-		} else if !os.IsNotExist(err) {
-			s.Close()
-			return nil, err
-		}
 	}
 	return s, nil
 }
@@ -551,22 +517,6 @@ func (s *Store) load() error {
 func (s *Store) rawReference(name string, offset int64, b []byte) Reference {
 	return Reference{Version: 1, Owner: "klipspringer", Host: s.meta.Host, Path: filepath.Join(s.path, "journal", name), Offset: offset, Length: int64(len(b)), SHA256: sum(b), MediaType: "application/json", ArtifactVersion: "klipspringer-raw-v3"}
 }
-func (s *Store) publish(item retained, body []byte) error {
-	if s.publisher == nil {
-		return nil
-	} // Explicit offline caller; never a registry acknowledgement.
-	e := s.publisher.Publish(Projection{Event: item.event, Reference: item.reference, Body: body})
-	if e != nil {
-		s.pending = true
-		marker, _ := canonical(map[string]any{"sequence": item.event.Sequence, "reason": "checked-registry-publication-failed"})
-		if markErr := s.dir.Atomic("projection-failed.json", marker); markErr != nil {
-			s.failed = markErr
-			return errors.Join(ErrRaw, ErrProjection)
-		}
-		return ErrProjection
-	}
-	return nil
-}
 
 // Emit appends an event to the raw journal before it is published, and returns its sequence. A repeated
 // event identifier is accepted only with identical content.
@@ -609,19 +559,7 @@ func (s *Store) emitLocked(kind string, data any, eventID string, prepared bool)
 		if item.event.Fingerprint != fingerprint {
 			return 0, ErrConflict
 		}
-		if s.pending {
-			if e = s.replayLocked(); e != nil {
-				return item.event.Sequence, e
-			}
-		} else if e = s.publish(item, b); e != nil {
-			return item.event.Sequence, e
-		}
 		return item.event.Sequence, nil
-	}
-	if s.pending {
-		if e = s.replayLocked(); e != nil {
-			return 0, e
-		}
 	}
 	event := Event{Version: 3, RunID: s.meta.RunID, Role: s.meta.Role, Sequence: int64(len(s.events) + 1), EventID: eventID, Kind: kind, Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Fingerprint: fingerprint}
 	if len(b) <= 8192 {
@@ -658,14 +596,11 @@ func (s *Store) emitLocked(kind string, data any, eventID string, prepared bool)
 		m := clean.(map[string]any)
 		s.snapshotHeads[m["path"].(string)] = m["sha256"].(string)
 	}
-	if e = s.publish(item, b); e != nil {
-		return event.Sequence, e
-	}
 	return event.Sequence, nil
 }
 
-// Replay re-reads the raw journal and validates it. When a publisher is
-// configured, it also republishes retained history in one checked pass.
+// Replay re-reads the raw journal and retained payloads and validates them. It
+// writes nothing.
 func (s *Store) Replay() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -675,15 +610,12 @@ func (s *Store) replayLocked() error {
 	if s.closed || s.failed != nil {
 		return ErrRaw
 	}
-	// Validate all raw extents and snapshot lineage before any publication.
 	snapshots := map[string][]byte{}
-	bodies := make([][]byte, len(s.events))
-	for i, item := range s.events {
+	for _, item := range s.events {
 		body, e := s.eventData(item.event)
 		if e != nil {
 			return e
 		}
-		bodies[i] = body
 		if e = s.checkAttachment(item.event.Kind, body); e != nil {
 			return e
 		}
@@ -701,33 +633,6 @@ func (s *Store) replayLocked() error {
 			return ErrRaw
 		}
 	}
-	if batch, ok := s.publisher.(BatchPublisher); ok {
-		rows := make([]Projection, len(s.events))
-		for i, item := range s.events {
-			rows[i] = Projection{Event: item.event, Reference: item.reference, Body: bodies[i]}
-		}
-		if e := batch.Replay(rows); e != nil {
-			s.pending = true
-			marker, _ := canonical(map[string]any{"reason": "checked-registry-replay-failed"})
-			if markErr := s.dir.Atomic("projection-failed.json", marker); markErr != nil {
-				s.failed = markErr
-				return errors.Join(ErrRaw, ErrProjection)
-			}
-			return ErrProjection
-		}
-	} else {
-		for i, item := range s.events {
-			if e := s.publish(item, bodies[i]); e != nil {
-				return e
-			}
-		}
-	}
-	if s.publisher != nil {
-		if err := s.dir.Remove("projection-failed.json"); err != nil {
-			return err
-		}
-	}
-	s.pending = false
 	return nil
 }
 
@@ -890,9 +795,6 @@ func (s *Store) Health() error {
 	defer s.mu.Unlock()
 	if s.closed || s.failed != nil {
 		return ErrRaw
-	}
-	if s.pending {
-		return ErrProjection
 	}
 	return nil
 }

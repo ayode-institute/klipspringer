@@ -601,7 +601,7 @@ func TestToolsSinkCitesTheRealJournalEntry(t *testing.T) {
 	if err := os.Chmod(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := journal.Create(state, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret-value"}), toolsPublisher{})
+	store, err := journal.Create(state, "run-1", "reviewer", "host-1", redact.NewRedactor([]string{"fixture-secret-value"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,10 +642,6 @@ func TestToolsSinkCitesTheRealJournalEntry(t *testing.T) {
 		t.Fatal("the redacted input reached the leaf row")
 	}
 }
-
-type toolsPublisher struct{}
-
-func (toolsPublisher) Publish(journal.Projection) error { return nil }
 
 // Without a leaf there is no address to write to.
 func TestToolsLogWritesNothingWithoutALeaf(t *testing.T) {

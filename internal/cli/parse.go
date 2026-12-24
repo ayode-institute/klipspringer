@@ -136,9 +136,9 @@ var specs = map[string][]Spec{
 		{Name: "registry-leaf", Key: "registry_leaf", Kind: "string", Required: false, Default: nil, Choices: nil},
 		{Name: "step", Key: "step", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
-	"replay": {
+	"verify": {
 		{Name: "run-dir", Key: "run_dir", Kind: "string", Required: true, Default: nil, Choices: nil},
-		{Name: "sassaby-root", Key: "sassaby_root", Kind: "string", Required: true, Default: nil, Choices: nil},
+		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
 	"collect": {
 		{Name: "run-dir", Key: "run_dir", Kind: "string", Required: true, Default: nil, Choices: nil},

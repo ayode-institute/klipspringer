@@ -29,7 +29,6 @@ import (
 	"github.com/ayode-institute/klipspringer/rawjson"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -628,19 +627,6 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 25*time.Second)
 			result = errors.Join(result, processes[n].Stop(stopCtx))
 			stopCancel()
-		}
-		if gatewayDir != "" {
-			replayCtx, stop := context.WithTimeout(context.Background(), 60*time.Second)
-			cmd := exec.CommandContext(replayCtx, a.String("blesbok"), "replay", "--run-dir", gatewayDir, "--sassaby-root", mount)
-			cmd.Env = envList(gatewayEnv)
-			output, e := cmd.CombinedOutput()
-			status := 0
-			if e != nil {
-				status = 1
-			}
-			_, captureErr := run.Store.Emit("blesbok.projection.replay", map[string]any{"status": json.Number(strconv.Itoa(status)), "output": string(output)}, "blesbok.projection.replay")
-			result = errors.Join(result, e, captureErr)
-			stop()
 		}
 		if c != nil {
 			closeCtx, stop := context.WithTimeout(context.Background(), 25*time.Second)

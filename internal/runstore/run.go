@@ -93,7 +93,7 @@ func Create(state, role string, r *redact.Redactor) (*Run, error) {
 	path := filepath.Join(state, "raw", relative)
 	// Klipspringer no longer projects capture rows into Sassaby. The raw journal
 	// is written and fsynced locally, and no publisher is configured.
-	store, e := journal.Create(path, id, role, hostID, r, nil)
+	store, e := journal.Create(path, id, role, hostID, r)
 	if e != nil {
 		d.Close()
 		return nil, e
@@ -194,7 +194,7 @@ func OpenPath(path string, r *redact.Redactor) (*Run, error) {
 		return nil, ErrRun
 	}
 	id := "klip-" + hash([]byte(rel))
-	store, e := journal.Open(path, r, nil)
+	store, e := journal.Open(path, r)
 	if e != nil {
 		return nil, e
 	}

@@ -106,19 +106,17 @@
     }
   },
   {
-    "name": "minimal-replay",
+    "name": "minimal-verify",
     "argv": [
-      "replay",
+      "verify",
       "--run-dir",
-      "fixture-run",
-      "--sassaby-root",
-      "fixture-registry"
+      "fixture-run"
     ],
     "exit": 0,
     "parsed": {
-      "command": "replay",
+      "command": "verify",
       "run_dir": "fixture-run",
-      "sassaby_root": "fixture-registry"
+      "redact_env": ""
     }
   },
   {
@@ -170,9 +168,9 @@
     "parsed": null
   },
   {
-    "name": "missing-replay",
+    "name": "missing-verify",
     "argv": [
-      "replay"
+      "verify"
     ],
     "exit": 2,
     "parsed": null

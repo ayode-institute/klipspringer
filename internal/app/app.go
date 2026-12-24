@@ -151,19 +151,15 @@ func Prepare(ctx context.Context, a cli.Args) error {
 	}
 	return Ready(a.String("ready_file"), binding)
 }
-func Replay(ctx context.Context, a cli.Args) error {
+
+// Verify validates a stopped run's raw journal and retained payloads without
+// writing anything. It is the read-only form of the former replay command.
+func Verify(ctx context.Context, a cli.Args) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
 	path, e := absolute(a.String("run_dir"))
 	if e != nil {
-		return e
-	}
-	mount, e := absolute(a.String("sassaby_root"))
-	if e != nil {
-		return e
-	}
-	if _, e = runstore.CanonicalDirectory(mount); e != nil {
 		return e
 	}
 	run, e := runstore.OpenPath(path, Redactor(a.String("redact_env")))

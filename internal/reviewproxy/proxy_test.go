@@ -210,7 +210,7 @@ func TestForwarderPersistsIntoStrictRawJournal(t *testing.T) {
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := journal.Create(root, "proxy-test", "reviewer", "fixture-host", redact.NewRedactor(nil), nil)
+	store, err := journal.Create(root, "proxy-test", "reviewer", "fixture-host", redact.NewRedactor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
