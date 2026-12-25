@@ -220,7 +220,7 @@ Additional options:
 | --- | --- |
 | `--blesbok`, `--opencode` | Explicit executable paths |
 | `--provider-id NAME` | Model selector provider id: `blesbok` (default) or `modelrouter` |
-| `--permissions PATH` | External JSON array of OpenCode permission rules for the selected agent |
+| `--permissions PATH` | External JSON array of base OpenCode permission rules for the selected agent; role MCP, subagent and MCP-resource restrictions are merged after it |
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--mcp-worktree PATH` | JSON MCP declaration (`{"servers":[{"name","path","build","args","ready"}]}`) whose servers are built from the worktree HEAD, started on loopback and stopped with the step |
@@ -244,6 +244,33 @@ path carrying uncommitted changes is refused), started on a loopback port,
 health-checked, recorded as `mcp.json` beside its declaration, and stopped with
 the step. A step that declares none gets none; an explicit `--mcp-config` still
 replaces the declared `mcp` object.
+
+The selected role's effective configuration supplies its MCP allowlist under
+`agents.<role>.mcp`, as an array of `{"server": "...", "allowedTools": [...]}`
+entries. `allowedTools` is either `["*"]` or a non-empty list of exact tool
+names; legacy string entries, duplicate servers or tools, empty lists, mixed
+wildcards and exact names, and unknown fields are refused before OpenCode
+starts. An absent role allowlist grants no MCP tool.
+
+Klipspringer owns the private OpenCode configuration and writes the selected
+role's ordered `agents.<role>.permissions`. Base rules come first: the explicit
+`--permissions` array when supplied, otherwise OpenCode's default ruleset. Role
+rules follow last-match-wins: a broad deny per listed server
+(`mcp__<server>__*`), explicit allow per listed tool
+(`mcp__<server>__<tool>`), server-wide allow for `["*"]`
+(`mcp__<server>__*`), deny for the native `subagent` action, deny for
+`opencode_list_mcp_resources` and `opencode_read_mcp_resource`, and deny for any
+declared server the role did not list. Servers are not renamed: hyphens remain
+literal. The rules are emitted in the OpenCode V2 `mcp__<server>__<tool>` form
+and also in the installed OpenCode 2.4.2 core action form
+(`<server>_<tool>`), so the restrictions are enforced by the runtime as well as
+described by the documented parser.
+
+This is OpenCode permission enforcement, not a network boundary: a process that
+can reach a loopback MCP server URL directly over local HTTP (for example with
+`curl` from a shell tool) is outside OpenCode's permission checks. Route
+isolation therefore still relies on the step environment, process ownership and
+the MCP servers' own authorization.
 
 Normal catalog validation remains Blesbok's responsibility. Never use the offline
 flag to claim live catalog validation. All examples are generic; the integration

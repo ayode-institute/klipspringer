@@ -20,6 +20,14 @@
           "provider": "example",
           "model": "default"
         }
+      ],
+      "mcp": [
+        {
+          "server": "puku",
+          "allowedTools": [
+            "*"
+          ]
+        }
       ]
     }
   }
