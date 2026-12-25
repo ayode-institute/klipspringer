@@ -851,23 +851,38 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			fmt.Fprintf(os.Stderr, "klipspringer: mcp servers %v\n", registryServerNames(servers))
 		}
 	}
-	for key, flag := range map[string]string{"mcp": "mcp_config", "permissions": "permissions"} {
-		if a.String(flag) != "" {
-			path, e := absolute(a.String(flag))
-			if e != nil {
-				return e
-			}
-			v, e := readJSON(ctx, path, 8<<20)
-			if e != nil {
-				return e
-			}
-			if key == "permissions" {
-				agent[key] = v
-			} else {
-				config[key] = v
-			}
+	if a.String("mcp_config") != "" {
+		path, e := absolute(a.String("mcp_config"))
+		if e != nil {
+			return e
+		}
+		v, e := readJSON(ctx, path, 8<<20)
+		if e != nil {
+			return e
+		}
+		config["mcp"] = v
+	}
+	var externalPermissions any
+	hasExternalPermissions := a.String("permissions") != ""
+	if hasExternalPermissions {
+		path, e := absolute(a.String("permissions"))
+		if e != nil {
+			return e
+		}
+		externalPermissions, e = readJSON(ctx, path, 8<<20)
+		if e != nil {
+			return e
 		}
 	}
+	basePermissions, e := parseExternalPermissions(externalPermissions, hasExternalPermissions)
+	if e != nil {
+		return e
+	}
+	permissions, e := buildRolePermissions(cfg, role, basePermissions, declaredMCPServers(config))
+	if e != nil {
+		return e
+	}
+	agent["permissions"] = permissions
 	if e = Ready(filepath.Join(working, "config/opencode.json"), config); e != nil {
 		return e
 	}
