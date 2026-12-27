@@ -155,6 +155,15 @@ collector. The supervisor excludes paused wall time from `--duration` and does
 not judge a pause as a stalled tool call; shutdown clears the gate before its
 ordered interrupt so cleanup cannot hang behind a pause.
 
+`klipspringer status --ready-file PATH` prints the current JSON status of the
+instance the ready document names without starting, stopping or writing to it.
+The report carries the instance identity, each recorded process
+(`klipspringer`, `gateway`, `opencode`) with its alive state, the paused gate
+state, and the Blesbok gateway's live liveness snapshot when reachable
+(`agent`), or an `agentError` naming why the query failed. `alive` is true only
+when the recorded processes are alive; a dead process is reported as
+`alive:false`, not a command failure.
+
 `klipspringer env --run-config /absolute/launch.json [--json]`
 prints the effective child environment (name, source, value) a launch would
 produce, without launching.

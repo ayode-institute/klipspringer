@@ -109,6 +109,8 @@ func mainCode(argv []string) int {
 		e = app.Pause(ctx, a)
 	case "resume":
 		e = app.Resume(ctx, a)
+	case "status":
+		e = app.Status(ctx, a)
 	case "capture":
 		e = app.Capture(ctx, a)
 	case "collect":
