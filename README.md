@@ -159,10 +159,19 @@ ordered interrupt so cleanup cannot hang behind a pause.
 instance the ready document names without starting, stopping or writing to it.
 The report carries the instance identity, each recorded process
 (`klipspringer`, `gateway`, `opencode`) with its alive state, the paused gate
-state, and the Blesbok gateway's live liveness snapshot when reachable
-(`agent`), or an `agentError` naming why the query failed. `alive` is true only
-when the recorded processes are alive; a dead process is reported as
-`alive:false`, not a command failure.
+state, the append-only tool lifecycle feed (`toolsPath`, `activeToolCalls` from
+unclosed `start`/`input` calls, or `toolsError`), and the Blesbok gateway's live
+liveness snapshot when reachable (`agent`), or an `agentError` naming why the
+query failed. `alive` is true only when the recorded processes are alive; a dead
+process is reported as `alive:false`, not a command failure.
+
+`pauseState` classifies the pause request: `none` when not paused, `effective`
+when paused with no active model request (`agent.activeRequests == 0`) and no
+active tool call, `pending` when either is still active, and `unknown` when a
+component observation needed for the judgement is unavailable. `pausePendingOn`
+names the blocking components (`modelRequest` and/or `tool`). The ready document
+records the `toolsPath` the status reader observes; old ready documents without
+it cannot claim an effective pause unless the tool side is known.
 
 `klipspringer env --run-config /absolute/launch.json [--json]`
 prints the effective child environment (name, source, value) a launch would

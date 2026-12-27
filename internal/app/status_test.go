@@ -19,14 +19,15 @@ import (
 	"github.com/ayode-institute/klipspringer/internal/cli"
 )
 
-func writeStatusReady(t *testing.T, gatewayURL, pauseFile string, pid int) string {
+func writeStatusReady(t *testing.T, gatewayURL, pauseFile, toolsPath string, pid int) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ready.json")
 	document := map[string]any{
 		"url": "http://127.0.0.1:1", "sessionID": "ses_status", "pid": pid,
 		"runDir": "/run/status", "model": "blesbok/fixture", "pauseFile": pauseFile,
-		"gateway":  map[string]any{"url": gatewayURL, "pid": pid},
-		"opencode": map[string]any{"pid": pid},
+		"toolsPath": toolsPath,
+		"gateway":   map[string]any{"url": gatewayURL, "pid": pid},
+		"opencode":  map[string]any{"pid": pid},
 	}
 	body, _ := json.Marshal(document)
 	if err := os.WriteFile(path, body, 0o600); err != nil {
@@ -43,14 +44,15 @@ func TestStatusReportsPausedProcessAndAgentStatus(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"state":"paused","verdict":"paused","paused":true,"alive":true,"idleMs":42}`))
+		_, _ = w.Write([]byte(`{"state":"paused","verdict":"paused","paused":true,"alive":true,"idleMs":42,"activeRequests":0}`))
 	}))
 	defer gateway.Close()
 	pauseFile := filepath.Join(t.TempDir(), "pause")
 	if err := os.WriteFile(pauseFile, []byte("paused\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ready := writeStatusReady(t, gateway.URL, pauseFile, pid)
+	toolsPath := filepath.Join(t.TempDir(), "tools.jsonl")
+	ready := writeStatusReady(t, gateway.URL, pauseFile, toolsPath, pid)
 	err, output := runPauseCommand(t, Status, cli.Args{"ready_file": ready})
 	if err != nil {
 		t.Fatalf("status: %v", err)
@@ -61,6 +63,9 @@ func TestStatusReportsPausedProcessAndAgentStatus(t *testing.T) {
 	}
 	if report.ReadyFile != ready || report.PID != pid || report.SessionID != "ses_status" || !report.Alive || !report.Paused {
 		t.Fatalf("report = %+v", report)
+	}
+	if report.PauseState != "effective" || len(report.PausePendingOn) != 0 {
+		t.Fatalf("pause classification = %q %v", report.PauseState, report.PausePendingOn)
 	}
 	if report.RunDir != "/run/status" || report.Model != "blesbok/fixture" {
 		t.Fatalf("identity = %+v", report)
@@ -82,7 +87,7 @@ func TestStatusReportsAnUnreachableGatewayWithoutFailing(t *testing.T) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer gateway.Close()
-	ready := writeStatusReady(t, gateway.URL, "", pid)
+	ready := writeStatusReady(t, gateway.URL, "", "", pid)
 	err, output := runPauseCommand(t, Status, cli.Args{"ready_file": ready})
 	if err != nil {
 		t.Fatalf("status: %v", err)
@@ -110,5 +115,78 @@ func TestStatusCommandParsing(t *testing.T) {
 	parsed, err := cli.Parse([]string{"status", "--ready-file", "/tmp/ready.json"}, "/")
 	if err != nil || parsed.String("command") != "status" || parsed.String("ready_file") != "/tmp/ready.json" {
 		t.Fatalf("status parsed = %+v err=%v", parsed, err)
+	}
+}
+
+func TestStatusClassifiesPendingPauseOnModelAndTool(t *testing.T) {
+	pid := pauseInstance(t)
+	active := 1
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": "paused", "verdict": "paused", "paused": true, "alive": true, "activeRequests": active,
+		})
+	}))
+	defer gateway.Close()
+	pauseFile := filepath.Join(t.TempDir(), "pause")
+	if err := os.WriteFile(pauseFile, []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	toolsPath := filepath.Join(t.TempDir(), "tools.jsonl")
+	ready := writeStatusReady(t, gateway.URL, pauseFile, toolsPath, pid)
+	status := func() StatusReport {
+		t.Helper()
+		err, output := runPauseCommand(t, Status, cli.Args{"ready_file": ready})
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		var report StatusReport
+		if err := json.Unmarshal([]byte(output), &report); err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	if report := status(); report.PauseState != "pending" || len(report.PausePendingOn) != 1 || report.PausePendingOn[0] != "modelRequest" {
+		t.Fatalf("model-pending report = %+v", report)
+	}
+	active = 0
+	if err := os.WriteFile(toolsPath, []byte(`{"instance":"status","callId":"c1","tool":"shell","phase":"start","ts":"2026-12-27T01:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if report := status(); report.PauseState != "pending" || len(report.PausePendingOn) != 1 || report.PausePendingOn[0] != "tool" ||
+		len(report.ActiveToolCalls) != 1 || report.ActiveToolCalls[0].CallID != "c1" || report.ActiveToolCalls[0].Tool != "shell" {
+		t.Fatalf("tool-pending report = %+v", report)
+	}
+	if err := os.WriteFile(toolsPath, []byte(`{"instance":"status","callId":"c1","tool":"shell","phase":"start","ts":"2026-12-27T01:00:00Z"}`+"\n"+
+		`{"instance":"status","callId":"c1","tool":"shell","phase":"end","ts":"2026-12-27T01:00:01Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if report := status(); report.PauseState != "effective" || len(report.PausePendingOn) != 0 || len(report.ActiveToolCalls) != 0 {
+		t.Fatalf("effective report = %+v", report)
+	}
+}
+
+func TestStatusPauseIsUnknownWithoutComponentObservations(t *testing.T) {
+	pid := pauseInstance(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":"paused","verdict":"paused","paused":true,"alive":true}`))
+	}))
+	defer gateway.Close()
+	pauseFile := filepath.Join(t.TempDir(), "pause")
+	if err := os.WriteFile(pauseFile, []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready := writeStatusReady(t, gateway.URL, pauseFile, "", pid)
+	err, output := runPauseCommand(t, Status, cli.Args{"ready_file": ready})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report StatusReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.PauseState != "unknown" {
+		t.Fatalf("pause state = %q, want unknown", report.PauseState)
 	}
 }

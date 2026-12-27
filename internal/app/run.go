@@ -684,10 +684,15 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		Host:     run.Host,
 	}
 	var tools *toolsLog
+	toolsPath := ""
 	if layout.Enabled {
-		tools = newToolsLogFile(filepath.Join(logDir, "tools.jsonl"), filepath.Join(layout.StateDir, "liveness.json"), run.Store, toolsIdentityValue, toolsEvery)
+		toolsPath = filepath.Join(logDir, "tools.jsonl")
+		tools = newToolsLogFile(toolsPath, filepath.Join(layout.StateDir, "liveness.json"), run.Store, toolsIdentityValue, toolsEvery)
 	} else {
 		tools = newToolsLog(leaf, run.Store, toolsIdentityValue, toolsEvery)
+		if strings.TrimSpace(leaf) != "" {
+			toolsPath = filepath.Join(leaf, "@tools")
+		}
 	}
 	go tools.Run(lifetime)
 	c, e = collector.New(lifetime, tools.Wrap(engine), collectorToken, run.ID)
@@ -1028,7 +1033,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			publicGateway[key] = value
 		}
 	}
-	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "pauseFile": pauseFile, "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
+	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "pauseFile": pauseFile, "toolsPath": toolsPath, "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
 	if a.String("ready_file") != "" {
 		if e = Ready(a.String("ready_file"), public); e != nil {
 			return e
