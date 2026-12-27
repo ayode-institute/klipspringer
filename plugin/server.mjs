@@ -6,7 +6,7 @@
 
 // OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
-import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -86,6 +86,17 @@ export default {
     let questionRefused = false;
     const endpoint = process.env.KLIP_COLLECTOR_URL;
     const token = process.env.KLIP_COLLECTOR_TOKEN;
+    const pauseFile = process.env.KLIP_PAUSE_FILE || '';
+    // A deliberate pause holds work at the next response/tool boundary without
+    // freezing the process. The supervisor publishes this marker before the
+    // next model request, tool execution or shell creation begins; resume
+    // removes it and the waiting hook continues.
+    async function waitWhilePaused() {
+      if (!pauseFile) return;
+      while (existsSync(pauseFile)) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
     // The supervisor validates these with the shared registry contract. Freeze
     // the pair at setup; request IDs are generated separately for every call.
     const reviewID = process.env.KLIP_REVIEW_ID || '';
@@ -192,6 +203,7 @@ export default {
       await ctx.session.hook(name, input => emit('session.' + name, input));
     }
     await ctx.session.hook('model.request', async input => {
+      await waitWhilePaused();
       input.baseURL = process.env.KLIP_GATEWAY_URL + '/v1';
       input.headers['Authorization'] = 'Bearer ' + process.env.MODELROUTER_AUTH_TOKEN;
       await emit('session.model.request', input);
@@ -223,9 +235,11 @@ export default {
         blesbokRequestID: input.response.headers.get('X-Modelrouter-Request-Id'),
         status: input.response.status, headers: Object.fromEntries(input.response.headers)});
     });
-    for (const name of ['execute.before', 'execute.after']) {
-      await ctx.tool.hook(name, input => emit('tool.' + name, input));
-    }
+    await ctx.tool.hook('execute.before', async input => {
+      await waitWhilePaused();
+      return emit('tool.execute.before', input);
+    });
+    await ctx.tool.hook('execute.after', input => emit('tool.execute.after', input));
     const readerEnabled = process.env.KLIP_REPOSITORY_READ === '1' && !!endpoint && !!token;
     const reviewerAgent = process.env.KLIP_REVIEWER_AGENT || '';
     const page = {
@@ -409,7 +423,8 @@ export default {
         if (entry.provider.id !== providerID) editor.remove(entry.provider.id);
       }
     });
-    await ctx.shell.hook('create.before', input => {
+    await ctx.shell.hook('create.before', async input => {
+      await waitWhilePaused();
       if (arbiterMode) throw new Error('the arbiter is read-only and may not run shell commands');
       return emit('shell.create.before', input);
     });

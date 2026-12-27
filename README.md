@@ -140,7 +140,22 @@ that an agent completed its task; inspect session records for that outcome.
 `klipspringer steer --ready-file PATH --text TEXT [--interrupt]` delivers one
 instruction into a running session (OpenCode `steer` delivery) and prints a JSON
 result; every attempt is recorded as `steer.issued` or `steer.refused` in the
-run's collector. `klipspringer env --run-config /absolute/launch.json [--json]`
+run's collector.
+
+`klipspringer pause --ready-file PATH` and `klipspringer resume --ready-file PATH`
+pause and resume a running step at its next response/tool boundary without
+freezing any process. The ready document carries the private `pauseFile` gate
+path and the Blesbok gateway control endpoint. Pause posts `/v1/agent/pause` to
+the agent-log gateway using the launcher control token, then publishes the gate;
+the plugin holds the next model request, tool execution and shell creation while
+the gate exists. Resume posts `/v1/agent/resume` and removes the gate. Both
+commands print JSON `{"paused":true}` / `{"paused":false}` and record
+`pause.issued`/`resume.issued` (or the matching `.refused` kind) in the run's
+collector. The supervisor excludes paused wall time from `--duration` and does
+not judge a pause as a stalled tool call; shutdown clears the gate before its
+ordered interrupt so cleanup cannot hang behind a pause.
+
+`klipspringer env --run-config /absolute/launch.json [--json]`
 prints the effective child environment (name, source, value) a launch would
 produce, without launching.
 

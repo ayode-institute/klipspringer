@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin from '../plugin/server.mjs';
@@ -565,7 +565,7 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
     const write = {action: 'edit', effect: 'allow', resources: [join(workspace, 'log.txt')]};
     await hooks['permission.evaluate'](write);
     assert.equal(write.effect, 'deny', 'the arbiter cannot edit');
-    assert.throws(() => hooks['shell.create.before']({command: 'true'}), /read-only/);
+    await assert.rejects(() => hooks['shell.create.before']({command: 'true'}), /read-only/);
     await cleanup();
   } finally {
     globalThis.fetch = savedFetch;
@@ -579,3 +579,52 @@ console.log('PASS attribution headers follow the declared mapping, and nothing e
   console.log('PASS the arbiter has no question tool, reads listed evidence, and cannot write or run shell');
 }
 
+
+// A pause gate holds the next model request, tool execution and shell creation
+// without freezing the process; removing the marker lets the same hook continue.
+async function runPauseGateCase() {
+  const workspace = mkdtempSync(join(tmpdir(), 'klipspringer-pause-'));
+  const gate = join(workspace, 'pause');
+  const savedPause = process.env.KLIP_PAUSE_FILE;
+  const savedFetch = globalThis.fetch;
+  const pauseHooks = {};
+  const pauseContext = {
+    location: {directory: workspace},
+    session: {hook: async (name, callback) => { pauseHooks['session.' + name] = callback; }, interrupt: async () => {}},
+    tool: {
+      hook: async (name, callback) => { pauseHooks['tool.' + name] = callback; },
+      transform: async callback => callback({list: () => [], update() {}, remove() {}, add() {}}),
+    },
+    shell: {hook: async (name, callback) => { pauseHooks['shell.' + name] = callback; }},
+    permission: {hook: async () => {}, reply: async () => {}},
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  };
+  process.env.KLIP_PAUSE_FILE = gate;
+  globalThis.fetch = async () => ({status: 202});
+  try {
+    const cleanup = await plugin.setup(pauseContext);
+    const check = async (name, call) => {
+      writeFileSync(gate, 'paused\n');
+      let resolved = false;
+      const pending = Promise.resolve(call()).then(() => { resolved = true; });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      assert.equal(resolved, false, name + ' must wait while paused');
+      unlinkSync(gate);
+      await pending;
+      assert.equal(resolved, true, name + ' must continue after resume');
+    };
+    await check('model request', () => pauseHooks['session.model.request']({sessionID: 'ses_pause', headers: {}}));
+    await check('tool execution', () => pauseHooks['tool.execute.before']({sessionID: 'ses_pause', id: 'call_pause', input: {}}));
+    await check('shell creation', () => pauseHooks['shell.create.before']({command: 'true'}));
+    await cleanup();
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedPause === undefined) delete process.env.KLIP_PAUSE_FILE;
+    else process.env.KLIP_PAUSE_FILE = savedPause;
+    rmSync(workspace, {recursive: true, force: true});
+  }
+  console.log('PASS pause gate holds model, tool and shell boundaries until resume');
+}
+await runPauseGateCase();

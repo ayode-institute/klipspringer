@@ -406,6 +406,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
+	pauseFile := filepath.Join(working, "pause")
 	if e = os.WriteFile(filepath.Join(working, "owner"), []byte(strconv.Itoa(os.Getpid())), 0o600); e != nil {
 		return e
 	}
@@ -794,6 +795,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			nativeEnv["KLIP_ATTRIBUTION_"+k] = v
 		}
 	}
+	// The pause gate is runtime-owned and injected after the step's child
+	// environment, so a route declaration cannot redirect it. The plugin polls
+	// this marker before the next model request, tool execution or shell.
+	nativeEnv["KLIP_PAUSE_FILE"] = pauseFile
 	texts := []string{}
 	for _, id := range snapshot.Manifest.Order {
 		texts = append(texts, string(snapshot.Files[id]))
@@ -1023,7 +1028,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			publicGateway[key] = value
 		}
 	}
-	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
+	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "pauseFile": pauseFile, "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
 	if a.String("ready_file") != "" {
 		if e = Ready(a.String("ready_file"), public); e != nil {
 			return e
@@ -1071,6 +1076,8 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		}
 	}
 	started := time.Now()
+	var pausedSince time.Time
+	var pausedTotal time.Duration
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 loop:
@@ -1079,10 +1086,19 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case <-tick.C:
+			now := time.Now()
+			if pauseGateExists(pauseFile) {
+				if pausedSince.IsZero() {
+					pausedSince = now
+				}
+			} else if !pausedSince.IsZero() {
+				pausedTotal += now.Sub(pausedSince)
+				pausedSince = time.Time{}
+			}
 			if launchParent.PID != 0 && !launchParent.Alive() {
 				break loop
 			}
-			if a.Float("duration") != 0 && time.Since(started).Seconds() >= a.Float("duration") {
+			if a.Float("duration") != 0 && activeElapsed(now, started, pausedSince, pausedTotal).Seconds() >= a.Float("duration") {
 				break loop
 			}
 			if e = run.Store.Health(); e != nil {
@@ -1094,10 +1110,13 @@ loop:
 			// A tool call whose arguments never finished is a broken stream: the
 			// agent is blocked on a call the tool never received, and no wake can
 			// reach it. Stop the step and name the call rather than wait for a
-			// stall that cannot resolve itself.
-			if tool, phase, age, stalled := tools.stalled(time.Now()); stalled {
-				return fmt.Errorf("tool call %q: no progress for %s (%s phase); the instance is silent and the agent cannot continue past it",
-					tool, age.Round(time.Second), phase)
+			// stall that cannot resolve itself. A deliberate pause holds the gate
+			// before the next boundary, so it is not a stalled call.
+			if pausedSince.IsZero() {
+				if tool, phase, age, stalled := tools.stalled(now); stalled {
+					return fmt.Errorf("tool call %q: no progress for %s (%s phase); the instance is silent and the agent cannot continue past it",
+						tool, age.Round(time.Second), phase)
+				}
 			}
 			for _, p := range processes {
 				if e = p.Health(); e != nil {
@@ -1106,6 +1125,9 @@ loop:
 			}
 		}
 	}
+	// Release a pending pause gate so the plugin's next-boundary hook can unwind
+	// during the ordered interrupt below; shutdown must not wait behind a pause.
+	_ = clearPauseFile(pauseFile)
 	final, finish := context.WithTimeout(context.Background(), 25*time.Second)
 	defer finish()
 	// Pending steering input is discarded by an interrupt that does not resume.

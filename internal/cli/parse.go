@@ -61,6 +61,14 @@ var specs = map[string][]Spec{
 		{Name: "interrupt", Key: "interrupt", Kind: "bool", Required: false, Default: false},
 		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
+	"pause": {
+		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
+		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
+	},
+	"resume": {
+		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
+		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
+	},
 	"validate-launch-spec": {
 		{Name: "file", Key: "file", Kind: "string", Required: true},
 	},
