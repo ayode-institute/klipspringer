@@ -75,10 +75,20 @@ func pauseInstance(t *testing.T) int {
 
 func pauseReadyFile(t *testing.T, gatewayURL, collectorURL, pauseFile string, pid int) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "ready.json")
+	root := t.TempDir()
+	leaf := filepath.Join(root, "leaf")
+	if err := os.MkdirAll(leaf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "ready.json")
 	document := map[string]any{
 		"url": "http://127.0.0.1:1", "sessionID": "ses_1", "pid": pid,
 		"collectorURL": collectorURL, "pauseFile": pauseFile,
+		"control": map[string]any{
+			"issue": "owner/project#1", "run": "host/run", "host": "host",
+			"step": "planned-1", "instance": "inst-1", "agent": "agent",
+			"leaf": leaf, "auditPath": filepath.Join(root, "control-events.jsonl"),
+		},
 		"gateway": map[string]any{"url": gatewayURL, "pid": pid},
 	}
 	body, _ := json.Marshal(document)
@@ -86,6 +96,43 @@ func pauseReadyFile(t *testing.T, gatewayURL, collectorURL, pauseFile string, pi
 		t.Fatal(err)
 	}
 	return path
+}
+
+func controlEvents(t *testing.T, readyPath string) ([]ControlEvent, []ControlEvent) {
+	t.Helper()
+	body, err := os.ReadFile(readyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready struct {
+		Control controlIdentity `json:"control"`
+	}
+	if err := json.Unmarshal(body, &ready); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := os.ReadFile(filepath.Join(ready.Control.Leaf, "@control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := os.ReadFile(ready.Control.AuditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(data []byte) []ControlEvent {
+		var rows []ControlEvent
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var row ControlEvent
+			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, row)
+		}
+		return rows
+	}
+	return parse(registry), parse(audit)
 }
 
 func runPauseCommand(t *testing.T, fn func(context.Context, cli.Args) error, args cli.Args) (error, string) {
@@ -137,6 +184,13 @@ func TestPauseAndResumeControlTheGatewayAndGateFile(t *testing.T) {
 	if len(collector.kinds) != 1 || collector.kinds[0] != "pause.issued" {
 		t.Fatalf("collector kinds = %v", collector.kinds)
 	}
+	registry, audit := controlEvents(t, ready)
+	if len(registry) != 1 || registry[0].Event != "pause-requested" || registry[0].State != "pause-requested" || registry[0].PreviousState != "running" {
+		t.Fatalf("registry after pause = %+v", registry)
+	}
+	if len(audit) != 1 || audit[0].EventID != registry[0].EventID {
+		t.Fatalf("audit after pause = %+v registry=%+v", audit, registry)
+	}
 
 	if err, out := runPauseCommand(t, Resume, cli.Args{"ready_file": ready}); err != nil {
 		t.Fatalf("resume refused: %v %s", err, out)
@@ -152,9 +206,20 @@ func TestPauseAndResumeControlTheGatewayAndGateFile(t *testing.T) {
 	if len(collector.kinds) != 2 || collector.kinds[1] != "resume.issued" {
 		t.Fatalf("collector kinds = %v", collector.kinds)
 	}
+	registry, audit = controlEvents(t, ready)
+	if len(registry) != 2 || registry[1].Event != "resume-requested" || registry[1].State != "resume-requested" || registry[1].PreviousState != "pause-requested" {
+		t.Fatalf("registry after resume = %+v", registry)
+	}
+	if len(audit) != 2 || audit[1].Event != "resume-requested" {
+		t.Fatalf("audit after resume = %+v", audit)
+	}
 	// Repeating either command is idempotent.
 	if err, _ := runPauseCommand(t, Resume, cli.Args{"ready_file": ready}); err != nil {
 		t.Fatalf("repeated resume refused: %v", err)
+	}
+	registry, audit = controlEvents(t, ready)
+	if len(registry) != 2 || len(audit) != 2 {
+		t.Fatalf("repeated resume added events: registry=%+v audit=%+v", registry, audit)
 	}
 }
 
@@ -178,6 +243,43 @@ func TestPauseRefusalDoesNotPublishTheGate(t *testing.T) {
 	}
 	if len(collector.kinds) != 1 || collector.kinds[0] != "pause.refused" {
 		t.Fatalf("collector kinds = %v", collector.kinds)
+	}
+	registry, audit := controlEvents(t, ready)
+	if len(registry) != 1 || registry[0].Event != "pause-failed" || registry[0].State != "running" || len(audit) != 1 || audit[0].Event != "pause-failed" {
+		t.Fatalf("failed pause events: registry=%+v audit=%+v", registry, audit)
+	}
+}
+
+func TestPauseHaltsWhenSassabyIsUnavailable(t *testing.T) {
+	gateway := &fakeGatewayControl{}
+	gatewayServer := httptest.NewServer(gateway.handler())
+	defer gatewayServer.Close()
+	collector := &fakeCollector{}
+	collectorServer := httptest.NewServer(collector.handler())
+	defer collectorServer.Close()
+	pid := pauseInstance(t)
+	root := t.TempDir()
+	readyPath := pauseReadyFile(t, gatewayServer.URL, collectorServer.URL, filepath.Join(root, "pause"), pid)
+	body, _ := os.ReadFile(readyPath)
+	var ready map[string]any
+	if err := json.Unmarshal(body, &ready); err != nil {
+		t.Fatal(err)
+	}
+	control := ready["control"].(map[string]any)
+	control["leaf"] = filepath.Join(root, "missing-leaf")
+	body, _ = json.Marshal(ready)
+	if err := os.WriteFile(readyPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err, _ := runPauseCommand(t, Pause, cli.Args{"ready_file": readyPath})
+	if !errors.Is(err, ErrOperation) {
+		t.Fatalf("pause with unavailable Sassaby = %v", err)
+	}
+	if len(gateway.requests) != 0 {
+		t.Fatalf("pause reached the gateway without a registry: %v", gateway.requests)
+	}
+	if _, statErr := os.Lstat(filepath.Join(root, "pause")); !os.IsNotExist(statErr) {
+		t.Fatalf("pause published a gate without a registry: %v", statErr)
 	}
 }
 

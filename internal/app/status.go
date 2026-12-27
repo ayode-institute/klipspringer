@@ -44,31 +44,35 @@ type ActiveToolCall struct {
 // process table observations, pause gate and (when reachable) the Blesbok
 // gateway's own liveness status.
 type StatusReport struct {
-	ReadyFile       string                   `json:"readyFile"`
-	PID             int                      `json:"pid"`
-	SessionID       string                   `json:"sessionID"`
-	RunDir          string                   `json:"runDir,omitempty"`
-	Model           string                   `json:"model,omitempty"`
-	Alive           bool                     `json:"alive"`
-	Paused          bool                     `json:"paused"`
-	PauseState      string                   `json:"pauseState"`
-	PausePendingOn  []string                 `json:"pausePendingOn,omitempty"`
-	Processes       map[string]StatusProcess `json:"processes,omitempty"`
-	ToolsPath       string                   `json:"toolsPath,omitempty"`
-	ToolsError      string                   `json:"toolsError,omitempty"`
-	ActiveToolCalls []ActiveToolCall         `json:"activeToolCalls,omitempty"`
-	Agent           any                      `json:"agent,omitempty"`
-	AgentError      string                   `json:"agentError,omitempty"`
+	ReadyFile        string                   `json:"readyFile"`
+	PID              int                      `json:"pid"`
+	SessionID        string                   `json:"sessionID"`
+	RunDir           string                   `json:"runDir,omitempty"`
+	Model            string                   `json:"model,omitempty"`
+	Alive            bool                     `json:"alive"`
+	Paused           bool                     `json:"paused"`
+	PauseState       string                   `json:"pauseState"`
+	PausePendingOn   []string                 `json:"pausePendingOn,omitempty"`
+	ControlState     string                   `json:"controlState,omitempty"`
+	ControlPendingOn []string                 `json:"controlPendingOn,omitempty"`
+	ControlAuditPath string                   `json:"controlAuditPath,omitempty"`
+	Processes        map[string]StatusProcess `json:"processes,omitempty"`
+	ToolsPath        string                   `json:"toolsPath,omitempty"`
+	ToolsError       string                   `json:"toolsError,omitempty"`
+	ActiveToolCalls  []ActiveToolCall         `json:"activeToolCalls,omitempty"`
+	Agent            any                      `json:"agent,omitempty"`
+	AgentError       string                   `json:"agentError,omitempty"`
 }
 
 type statusReady struct {
-	URL       string `json:"url"`
-	SessionID string `json:"sessionID"`
-	PID       int    `json:"pid"`
-	RunDir    string `json:"runDir"`
-	Model     string `json:"model"`
-	PauseFile string `json:"pauseFile"`
-	ToolsPath string `json:"toolsPath"`
+	URL       string           `json:"url"`
+	SessionID string           `json:"sessionID"`
+	PID       int              `json:"pid"`
+	RunDir    string           `json:"runDir"`
+	Model     string           `json:"model"`
+	PauseFile string           `json:"pauseFile"`
+	ToolsPath string           `json:"toolsPath"`
+	Control   *controlIdentity `json:"control"`
 	Gateway   struct {
 		URL string `json:"url"`
 		PID int    `json:"pid"`
@@ -274,5 +278,20 @@ func Status(ctx context.Context, a cli.Args) error {
 		}
 	}
 	report.PauseState, report.PausePendingOn = pauseClassification(report.Paused, activeRequests, requestsKnown, report.ActiveToolCalls, toolsKnown)
+	if ready.Control != nil && ready.Control.Leaf != "" {
+		instance := ready.Control.Instance
+		if instance == "" && ready.RunDir != "" {
+			instance = filepath.Base(ready.RunDir)
+		}
+		row, found, controlErr := readLatestControl(ready.Control.Leaf, instance)
+		if controlErr != nil {
+			return controlErr
+		}
+		if found && row != nil {
+			report.ControlState = row.State
+			report.ControlPendingOn = append([]string(nil), row.PendingOn...)
+		}
+		report.ControlAuditPath = ready.Control.AuditPath
+	}
 	return json.NewEncoder(os.Stdout).Encode(report)
 }

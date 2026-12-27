@@ -155,14 +155,28 @@ collector. The supervisor excludes paused wall time from `--duration` and does
 not judge a pause as a stalled tool call; shutdown clears the gate before its
 ordered interrupt so cleanup cannot hang behind a pause.
 
+Pause and resume transitions are recorded in the leaf's append-only Sassaby
+`@control` collection, and mirrored to the flat audit file published as
+`control.auditPath` in the ready document (storage v2:
+`<issue>/logs/<run-id>/telemetry/control-events.jsonl`). The supervisor
+observer tracks the control state sequence `running` -> `pause-requested` ->
+`pause-effective` -> `resume-requested` -> `running`: `pause-effective` is
+written only when Blesbok reports no active model request and Klipspringer has
+no open tool call; failed actions write `pause-failed` or `resume-failed`
+without changing the current state. The newest `@control` row is the
+authoritative current state. If Sassaby is unavailable the control action or
+observer halts and reports failure; there is no local fallback registry or
+alternate status path.
+
 `klipspringer status --ready-file PATH` prints the current JSON status of the
 instance the ready document names without starting, stopping or writing to it.
 The report carries the instance identity, each recorded process
 (`klipspringer`, `gateway`, `opencode`) with its alive state, the paused gate
-state, the append-only tool lifecycle feed (`toolsPath`, `activeToolCalls` from
-unclosed `start`/`input` calls, or `toolsError`), and the Blesbok gateway's live
-liveness snapshot when reachable (`agent`), or an `agentError` naming why the
-query failed. `alive` is true only when the recorded processes are alive; a dead
+state, the Sassaby current control state (`controlState`, `controlPendingOn`,
+`controlAuditPath`), the append-only tool lifecycle feed (`toolsPath`,
+`activeToolCalls` from unclosed `start`/`input` calls, or `toolsError`), and the
+Blesbok gateway's live liveness snapshot when reachable (`agent`), or an
+`agentError` naming why the query failed. `alive` is true only when the recorded processes are alive; a dead
 process is reported as `alive:false`, not a command failure.
 
 `pauseState` classifies the pause request: `none` when not paused, `effective`

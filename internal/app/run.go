@@ -1033,7 +1033,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			publicGateway[key] = value
 		}
 	}
-	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "pauseFile": pauseFile, "toolsPath": toolsPath, "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
+	auditPath := filepath.Join(run.Path, "control-events.jsonl")
+	if logDir != "" {
+		auditPath = filepath.Join(logDir, "control-events.jsonl")
+	}
+	controlIdentityValue := controlIdentity{
+		Issue: issueRef, Run: run.Relative, Host: run.Host, Step: step,
+		Instance: filepath.Base(run.Path), Agent: role, Leaf: leaf, AuditPath: auditPath,
+	}
+	controlJournal := newControlJournal(controlIdentityValue, filepath.Join(working, "control.lock"))
+	if e = initializeControl(controlJournal); e != nil {
+		return e
+	}
+	controlFailures := make(chan error, 1)
+	go watchControl(lifetime, controlJournal, tools, pauseFile, gatewayAddress, agentToken, controlFailures)
+	public := map[string]any{"configuration": configurationReference, "run": run.Relative, "runDir": run.Path, "url": base, "sessionID": sid, "blesbokRunDir": gatewayDir, "collectorURL": endpoint, "pid": os.Getpid(), "pauseFile": pauseFile, "toolsPath": toolsPath, "control": controlIdentityValue, "gateway": publicGateway, "opencode": native.Child(), "supervisor": identity, "model": providerID + "/" + model}
 	if a.String("ready_file") != "" {
 		if e = Ready(a.String("ready_file"), public); e != nil {
 			return e
@@ -1090,6 +1104,8 @@ loop:
 		select {
 		case <-ctx.Done():
 			break loop
+		case controlErr := <-controlFailures:
+			return controlErr
 		case <-tick.C:
 			now := time.Now()
 			if pauseGateExists(pauseFile) {
