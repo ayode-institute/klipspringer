@@ -492,6 +492,31 @@ type toolsResumeRow struct {
 	InputCharsSoFar *int64 `json:"inputCharsSoFar"`
 }
 
+// ActiveCalls returns the tool calls that have started and have not ended.
+// It is the observer's in-memory view of the same lifecycle feed status reads.
+func (t *toolsLog) ActiveCalls() []ActiveToolCall {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	calls := make([]ActiveToolCall, 0, len(t.calls))
+	for _, call := range t.calls {
+		if call == nil || call.ended || !call.startWritten || call.startedAt.IsZero() {
+			continue
+		}
+		phase := "start"
+		if !call.grownAt.IsZero() {
+			phase = "input"
+		}
+		calls = append(calls, ActiveToolCall{
+			CallID: call.id, Tool: call.tool, Phase: phase,
+			TS: call.startedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	return sortedActiveCalls(calls)
+}
+
 // Resume reconstructs open calls from the leaf's existing @tools rows. Capture
 // and collect can restart while an input is open; a fresh map would write a
 // second start row or lose the growth already published. Ended calls are not

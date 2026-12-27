@@ -190,3 +190,47 @@ func TestStatusPauseIsUnknownWithoutComponentObservations(t *testing.T) {
 		t.Fatalf("pause state = %q, want unknown", report.PauseState)
 	}
 }
+
+func TestStatusReportsSassabyControlState(t *testing.T) {
+	pid := pauseInstance(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":"paused","verdict":"paused","paused":true,"alive":true,"activeRequests":0}`))
+	}))
+	defer gateway.Close()
+	root := t.TempDir()
+	leaf := filepath.Join(root, "leaf")
+	if err := os.MkdirAll(leaf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auditPath := filepath.Join(root, "control-events.jsonl")
+	if err := os.WriteFile(filepath.Join(leaf, "@control"), []byte(`{"v":1,"ts":"2026-12-27T02:00:00Z","issue":"owner/project#1","run":"host/run","host":"host","step":"planned-1","instance":"status","agent":"agent","event":"pause-effective","state":"pause-effective","pendingOn":["tool"]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "ready.json")
+	document := map[string]any{
+		"url": "http://127.0.0.1:1", "sessionID": "ses_status", "pid": pid,
+		"runDir": "/run/status", "pauseFile": "", "toolsPath": filepath.Join(root, "tools.jsonl"),
+		"gateway":  map[string]any{"url": gateway.URL, "pid": pid},
+		"opencode": map[string]any{"pid": pid},
+		"control": map[string]any{
+			"issue": "owner/project#1", "run": "host/run", "host": "host", "step": "planned-1",
+			"instance": "status", "agent": "agent", "leaf": leaf, "auditPath": auditPath,
+		},
+	}
+	body, _ := json.Marshal(document)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err, output := runPauseCommand(t, Status, cli.Args{"ready_file": path})
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	var report StatusReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.ControlState != "pause-effective" || len(report.ControlPendingOn) != 1 || report.ControlPendingOn[0] != "tool" || report.ControlAuditPath != auditPath {
+		t.Fatalf("control report = %+v", report)
+	}
+}

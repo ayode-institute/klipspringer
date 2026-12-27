@@ -9,6 +9,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,9 +29,10 @@ const (
 // the supervisor that owns the collector, the Blesbok gateway control endpoint
 // and the gate file the OpenCode plugin polls before the next boundary.
 type pauseReady struct {
-	PID          int    `json:"pid"`
-	CollectorURL string `json:"collectorURL"`
-	PauseFile    string `json:"pauseFile"`
+	PID          int             `json:"pid"`
+	CollectorURL string          `json:"collectorURL"`
+	PauseFile    string          `json:"pauseFile"`
+	Control      controlIdentity `json:"control"`
 	Gateway      struct {
 		URL string `json:"url"`
 		PID int    `json:"pid"`
@@ -58,6 +60,10 @@ func readPauseReady(path string) (pauseReady, error) {
 	if !filepath.IsAbs(ready.PauseFile) || filepath.Clean(ready.PauseFile) != ready.PauseFile {
 		return pauseReady{}, fmt.Errorf("%w: ready pauseFile %q must be a clean absolute path", ErrOperation, ready.PauseFile)
 	}
+	journal := newControlJournal(ready.Control, "")
+	if err := journal.validate(); err != nil {
+		return pauseReady{}, fmt.Errorf("%w: ready file carries no control registry identity: %v", ErrOperation, err)
+	}
 	return ready, nil
 }
 
@@ -81,36 +87,74 @@ func setPaused(ctx context.Context, a cli.Args, paused bool) error {
 		return err
 	}
 	action, path, kind := "resume", agentResumePath, "resume"
+	failureEvent := controlEventResumeFailed
 	if paused {
 		action, path, kind = "pause", agentPausePath, "pause"
+		failureEvent = controlEventPauseFailed
 	}
-	token, err := instanceEnv(ready.Gateway.PID, agentTokenEnvironment)
+	journal := newControlJournal(ready.Control, filepath.Join(filepath.Dir(ready.PauseFile), "control.lock"))
+	token, tokenErr := instanceEnv(ready.Gateway.PID, agentTokenEnvironment)
+	err = journal.withLock(func() error {
+		latest, found, readErr := readLatestControl(ready.Control.Leaf, ready.Control.Instance)
+		if readErr != nil {
+			return fmt.Errorf("%w: control registry unavailable: %v", ErrOperation, readErr)
+		}
+		previous := controlStateRunning
+		if found && latest != nil && latest.State != "" {
+			previous = latest.State
+		}
+		recordFailure := func(cause error) error {
+			if emitErr := journal.emitLocked(ControlEvent{
+				Event: failureEvent, State: previous, PreviousState: previous,
+				Source: "command", Reason: cause.Error(),
+			}); emitErr != nil {
+				return errors.Join(cause, emitErr)
+			}
+			return cause
+		}
+		if tokenErr != nil {
+			return recordFailure(fmt.Errorf("%w: %s refused: %v", ErrOperation, action, tokenErr))
+		}
+		if _, err := api(ctx, ready.Gateway.URL, path, "Bearer "+token, map[string]any{}); err != nil {
+			return recordFailure(fmt.Errorf("%w: %s refused: %v", ErrOperation, action, err))
+		}
+		if paused {
+			if err := owned.Atomic(ready.PauseFile, []byte("paused\n")); err != nil {
+				_, _ = api(ctx, ready.Gateway.URL, agentResumePath, "Bearer "+token, map[string]any{})
+				return recordFailure(fmt.Errorf("%w: pause gate unwritable: %v", ErrOperation, err))
+			}
+			if previous != controlStatePauseRequested && previous != controlStatePauseEffective {
+				if err := journal.emitLocked(ControlEvent{
+					Event: controlEventPauseRequested, State: controlStatePauseRequested,
+					PreviousState: previous, Source: "command",
+				}); err != nil {
+					_ = clearPauseFile(ready.PauseFile)
+					_, _ = api(ctx, ready.Gateway.URL, agentResumePath, "Bearer "+token, map[string]any{})
+					return err
+				}
+			}
+			return nil
+		}
+		if err := clearPauseFile(ready.PauseFile); err != nil {
+			return recordFailure(fmt.Errorf("%w: resume gate removal failed: %v", ErrOperation, err))
+		}
+		if previous == controlStatePauseRequested || previous == controlStatePauseEffective {
+			if err := journal.emitLocked(ControlEvent{
+				Event: controlEventResumeRequested, State: controlStateResumeRequested,
+				PreviousState: previous, Source: "command",
+			}); err != nil {
+				_ = owned.Atomic(ready.PauseFile, []byte("paused\n"))
+				_, _ = api(ctx, ready.Gateway.URL, agentPausePath, "Bearer "+token, map[string]any{})
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		emitIntervention(ctx, ready.PID, ready.CollectorURL, kind+".refused", map[string]any{
 			"kind": kind, "outcome": "refused", "reason": err.Error(),
 		})
-		return fmt.Errorf("%w: %s refused: %v", ErrOperation, action, err)
-	}
-	if _, err = api(ctx, ready.Gateway.URL, path, "Bearer "+token, map[string]any{}); err != nil {
-		emitIntervention(ctx, ready.PID, ready.CollectorURL, kind+".refused", map[string]any{
-			"kind": kind, "outcome": "refused", "reason": err.Error(),
-		})
-		return fmt.Errorf("%w: %s refused: %v", ErrOperation, action, err)
-	}
-	if paused {
-		if err = owned.Atomic(ready.PauseFile, []byte("paused\n")); err != nil {
-			// Roll the observer back when the gate cannot be published.
-			_, _ = api(ctx, ready.Gateway.URL, agentResumePath, "Bearer "+token, map[string]any{})
-			emitIntervention(ctx, ready.PID, ready.CollectorURL, "pause.refused", map[string]any{
-				"kind": "pause", "outcome": "refused", "reason": err.Error(),
-			})
-			return fmt.Errorf("%w: pause gate unwritable: %v", ErrOperation, err)
-		}
-	} else if err = clearPauseFile(ready.PauseFile); err != nil {
-		emitIntervention(ctx, ready.PID, ready.CollectorURL, "resume.refused", map[string]any{
-			"kind": "resume", "outcome": "refused", "reason": err.Error(),
-		})
-		return fmt.Errorf("%w: resume gate removal failed: %v", ErrOperation, err)
+		return err
 	}
 	emitIntervention(ctx, ready.PID, ready.CollectorURL, kind+".issued", map[string]any{
 		"kind": kind, "outcome": "issued", "pauseFile": ready.PauseFile,
