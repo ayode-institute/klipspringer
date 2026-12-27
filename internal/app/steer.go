@@ -110,7 +110,7 @@ func instanceEnv(pid int, name string) (string, error) {
 			return value, nil
 		}
 	}
-	return "", fmt.Errorf("%w: instance %d carries no session password", ErrOperation, pid)
+	return "", fmt.Errorf("%w: instance %d carries no %s", ErrOperation, pid, name)
 }
 
 // inboxIDs lists the pending inbox item ids from an inbox response. A response
