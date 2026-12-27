@@ -65,6 +65,10 @@ var specs = map[string][]Spec{
 		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
 		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
 	},
+	"status": {
+		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
+		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
+	},
 	"resume": {
 		{Name: "ready-file", Key: "ready_file", Kind: "string", Required: true},
 		{Name: "redact-env", Key: "redact_env", Kind: "string", Required: false, Default: "", Choices: nil},
