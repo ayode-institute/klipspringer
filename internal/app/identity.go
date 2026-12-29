@@ -8,6 +8,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,15 +26,50 @@ var identityNames = map[string]string{
 	"issue-management-username": "IDENTITY_ISSUE_MANAGEMENT_USERNAME",
 }
 
-// identityEnvironment reads <storage-root>/.config/identity.json. A missing file
-// yields no variables: a fleet that has not declared its identities is not a step
-// refusing its own environment.
-func identityEnvironment(storageRoot string) map[string]string {
-	out := map[string]string{}
+func defaultIdentityPath() string {
+	directory, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(directory, "klipspringer", "identity.json")
+}
+
+func legacyIdentityPath(storageRoot string) string {
 	if strings.TrimSpace(storageRoot) == "" {
+		return ""
+	}
+	return filepath.Join(storageRoot, ".config", "identity.json")
+}
+
+func identityPathExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil || !errors.Is(err, os.ErrNotExist)
+}
+
+// resolveIdentityPath prefers the standardized ~/.config/klipspringer/identity.json
+// path and falls back to the deprecated <storage-root>/.config/identity.json
+// only when the standardized file is absent.
+func resolveIdentityPath(storageRoot string) (string, bool) {
+	canonical := defaultIdentityPath()
+	if identityPathExists(canonical) {
+		return canonical, false
+	}
+	legacy := legacyIdentityPath(storageRoot)
+	if identityPathExists(legacy) {
+		return legacy, true
+	}
+	return canonical, false
+}
+
+func loadIdentityEnvironment(path string) map[string]string {
+	out := map[string]string{}
+	if path == "" {
 		return out
 	}
-	body, err := os.ReadFile(filepath.Join(storageRoot, ".config", "identity.json"))
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}
@@ -49,4 +85,12 @@ func identityEnvironment(storageRoot string) map[string]string {
 		}
 	}
 	return out
+}
+
+// identityEnvironment reads the resolved Klipspringer identity file. A missing
+// file yields no variables: a fleet that has not declared its identities is not
+// a step refusing its own environment.
+func identityEnvironment(storageRoot string) map[string]string {
+	path, _ := resolveIdentityPath(storageRoot)
+	return loadIdentityEnvironment(path)
 }

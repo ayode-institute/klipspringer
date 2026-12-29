@@ -430,10 +430,14 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	configPath, manifestPath = frozenPaths["config"], frozenPaths["instructions"]
 	nativeEnv := cleanEnv()
 	// The identities a step acts as are fleet configuration, not route data: the
-	// operator declares them once under the storage root and every step carries
-	// them in its environment, so a precheck reads a fact instead of guessing one
-	// from a commit author.
-	for key, value := range identityEnvironment(a.String("storage_root")) {
+	// operator declares them once under the user's Klipspringer config directory
+	// and every step carries them in its environment, so a precheck reads a fact
+	// instead of guessing one from a commit author.
+	identityPath, legacyIdentity := resolveIdentityPath(a.String("storage_root"))
+	if legacyIdentity {
+		fmt.Fprintf(os.Stderr, "klipspringer: warning: %s is deprecated; move it to %s\n", identityPath, defaultIdentityPath())
+	}
+	for key, value := range loadIdentityEnvironment(identityPath) {
 		nativeEnv[key] = value
 	}
 	bindReviewEnvironment(nativeEnv, reviewID, reviewSegmentID)
