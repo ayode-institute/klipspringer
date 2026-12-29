@@ -325,7 +325,7 @@ fixture generates its own loopback provider and synthetic credentials.
 
 ## Configuration files
 
-Klipspringer has no user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads `<storage-root>/.config/identity.json` when present, whose `github` object supplies the fleet's `IDENTITY_*` variables; the explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
+Klipspringer has no general user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads the standardized operator identity file `$XDG_CONFIG_HOME/klipspringer/identity.json` (default `~/.config/klipspringer/identity.json`) when present, whose `github` object supplies the fleet's `IDENTITY_*` variables. The old `<storage-root>/.config/identity.json` path remains a deprecated fallback and emits a warning when used; the standardized path wins when both exist. The explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
 
 The envelope is closed and versioned:
 
