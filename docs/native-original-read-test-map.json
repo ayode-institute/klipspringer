@@ -65,7 +65,7 @@
         "reviewgate/coordinator:TestRealRuntimeOriginalLongLineRead"
       ],
       "requirements": [
-        "OpenCode 2.4.2",
+        "OpenCode 2.7.0",
         "compiled Go capture",
         "disposable Sassaby mount",
         "PROBE_OPENCODE_BIN, PROBE_KLIP_BINARY, PROBE_SASSABY_MOUNT, PROBE_KLIP_STATE"

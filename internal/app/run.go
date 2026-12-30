@@ -37,7 +37,14 @@ import (
 	"time"
 )
 
-const SupportedOpenCode = "2.4.2"
+const SupportedOpenCode = "2.7.0"
+
+// acceptsOpenCodeVersion admits only the exact supported OpenCode version. The
+// version output is an implementation detail of the runtime CLI, so the launch
+// and capture paths share this single predicate.
+func acceptsOpenCodeVersion(output string) bool {
+	return strings.TrimSpace(output) == "opencode v"+SupportedOpenCode
+}
 
 // The gateway's record sink is this run's collector. The path is the receiver's
 // public route and the token travels as an environment NAME, so the gateway is
@@ -492,7 +499,7 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	if strings.TrimSpace(string(version)) != "opencode v"+SupportedOpenCode {
+	if !acceptsOpenCodeVersion(string(version)) {
 		return errors.New("unsupported OpenCode version")
 	}
 	if _, e = run.Store.Emit("runtime.version", map[string]any{"opencode": strings.TrimSpace(string(version))}, "runtime.version"); e != nil {

@@ -35,7 +35,7 @@ func globMatch(pattern, value string) bool {
 	return matched
 }
 
-// evalPermission mirrors OpenCode 2.4.2's ordered permission evaluation:
+// evalPermission mirrors OpenCode 2.7.0's ordered permission evaluation:
 // rules are matched by action and resource, last match wins, and no match
 // defaults to ask.
 func evalPermission(rules []permissionRule, action, resource string) string {

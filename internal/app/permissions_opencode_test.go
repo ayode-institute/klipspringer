@@ -41,6 +41,12 @@ func TestInstalledOpenCodeEnforcesGeneratedRolePermissions(t *testing.T) {
 	if versionErr != nil || strings.TrimSpace(string(version)) != "opencode v"+SupportedOpenCode {
 		t.Skipf("OpenCode v%s is required (installed version unavailable or different)", SupportedOpenCode)
 	}
+	helpCtx, helpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	help, helpErr := exec.CommandContext(helpCtx, binary, "serve", "--help").CombinedOutput()
+	helpCancel()
+	if helpErr != nil || !strings.Contains(string(help), "--hostname") {
+		t.Skipf("OpenCode serve is unavailable: %v %s", helpErr, help)
+	}
 
 	cfg := testRoleConfig(t, `{
 	  "agents": {

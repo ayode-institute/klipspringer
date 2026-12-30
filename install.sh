@@ -10,7 +10,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 case "${1:-}" in
   --dry-run)
     cat <<'PLAN'
-Require Linux, Git, Go and OpenCode 2.4.2.
+Require Linux, Git, Go and OpenCode 2.7.0.
 Install Sassaby and Blesbok from selected source checkouts or refs.
 Run Klipspringer Go tests and build the Go CLI with its embedded OpenCode plugin.
 Install the native binary, canonical plugin sources and MIT license.
@@ -25,7 +25,7 @@ PLAN
     command -v go >/dev/null
     command -v blesbok
     command -v sassaby
-    test "$(opencode --version)" = 'opencode v2.4.2'
+    test "$(opencode --version)" = 'opencode v2.7.0'
     test -r /dev/fuse && test -w /dev/fuse
     exit 0 ;;
   '') ;;
@@ -34,7 +34,7 @@ esac
 [[ $(uname -s) == Linux ]]
 command -v git >/dev/null
 command -v go >/dev/null
-test "$(opencode --version)" = 'opencode v2.4.2'
+test "$(opencode --version)" = 'opencode v2.7.0'
 cache=$(mktemp -d)
 trap 'rm -rf -- "$cache"' EXIT
 sassaby_source=${KLIP_SASSABY_SOURCE:-$cache/sassaby}
@@ -61,4 +61,4 @@ trap 'rm -f -- "$installed"; rm -rf -- "$cache"' EXIT
 cp "$cache/klipspringer" "$installed"
 chmod 755 "$installed"
 mv -f -- "$installed" "$prefix/bin/klipspringer"
-printf 'Installed Go klipspringer in %s/bin. OpenCode 2.4.2 is checked at launch.\n' "$prefix"
+printf 'Installed Go klipspringer in %s/bin. OpenCode 2.7.0 is checked at launch.\n' "$prefix"

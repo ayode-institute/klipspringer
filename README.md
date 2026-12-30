@@ -21,7 +21,7 @@ credentials and instruction repositories belong outside this project.
 
 *A klipspringer (Oreotragus oreotragus) on a rock outcrop in Serengeti National Park, Tanzania; the species lives on rocky kopjes and cliffs across eastern and southern Africa. Photograph: Charles J. Sharp, CC BY-SA 4.0, via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Maasai_klipspringer_%28Oreotragus_oreotragus_schillingsi%29_male_Serengeti.jpg).*
 
-The adapter targets **OpenCode 2.4.2**. Other versions fail initialization rather
+The adapter targets **OpenCode 2.7.0**. Other versions fail initialization rather
 than silently using an incompatible plugin/API. The supervisor and collector are
 subcommands of the one Go executable. Only the in-process OpenCode
 plugin is JavaScript; both plugin assets are embedded in the selected Go binary.
@@ -56,7 +56,7 @@ telemetry, and the `@session` identity written through Blesbok.
 
 Requirements: Linux, Go 1.26.3 or newer, Git, and the Go toolchain on `PATH`. The
 supervisor and collector are subcommands of one Linux executable. The adapter
-targets OpenCode 2.4.2 specifically; any other version fails initialization rather
+targets OpenCode 2.7.0 specifically; any other version fails initialization rather
 than running against an interface it was not tested on.
 
 The repositories are hosted under `ayode-institute`; authenticate with GitHub
@@ -70,7 +70,7 @@ cd klipspringer
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Install OpenCode 2.4.2 separately using its official distribution. `install.sh`
+Install OpenCode 2.7.0 separately using its official distribution. `install.sh`
 clones the public Sassaby and Blesbok repositories and invokes their installers,
 then runs Klipspringer's Go tests and installs a native executable, the canonical
 plugin sources and LICENSE under `~/.local`. Sassaby installation may need sudo for
@@ -309,7 +309,7 @@ rules follow last-match-wins: a broad deny per listed server
 `opencode_list_mcp_resources` and `opencode_read_mcp_resource`, and deny for any
 declared server the role did not list. Servers are not renamed: hyphens remain
 literal. The rules are emitted in the OpenCode V2 `mcp__<server>__<tool>` form
-and also in the installed OpenCode 2.4.2 core action form
+and also in the installed OpenCode 2.7.0 core action form
 (`<server>_<tool>`), so the restrictions are enforced by the runtime as well as
 described by the documented parser.
 
@@ -439,8 +439,7 @@ token. Project configuration and external Claude configuration are disabled.
 The generated configuration remains at `$OPENCODE_CONFIG_DIR/opencode.json`;
 `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME` both name the private `config`
 directory. OpenCode honors that explicit directory. Stateless generation resolves
-models in a separate location rooted there. In 2.4.2 this path does not await
-plugin activation, unlike session generation. Before reporting readiness,
+models in a separate location rooted there. Before reporting readiness,
 Klipspringer initializes that location through `/api/model`, waits for its
 `plugin.ready` acknowledgement, and requires a catalog containing the selected
 Blesbok model and no other providers. Failure times out initialization; no
@@ -744,7 +743,7 @@ command does not resurrect a dead OpenCode process or replay its tools. It is
 useful for separately managed collection and recovery, not a promise of continuous
 capture across a full supervisor crash. Credentials are deliberately not archived.
 
-OpenCode 2.4.2 stateless generation is initialized through the base model catalog
+OpenCode 2.7.0 stateless generation is initialized through the base model catalog
 before readiness. The integration suite verifies stateless generation, session
 generation and compaction through Blesbok.
 
@@ -759,7 +758,7 @@ must match. The dispatcher must set `--state-root` to its approved agent-records
 ### Interrupted coordinator model turns
 
 The coordinator can retry a Blesbok `partial_stream` failure inside the same
-owned OpenCode 2.4.2 session. It first proves that the failed assistant and its
+owned OpenCode 2.7.0 session. It first proves that the failed assistant and its
 matching failed-idle marker form the final suffix, with no tool parts or complete
 verdict in that failed response. Completed reads remain bound to their original
 message IDs, tool IDs and current source bytes. Pending permissions, forms, inbox
@@ -812,7 +811,7 @@ outside the sanitized evidence store; the former is isolated on tmpfs.
 
 Known observation limits, verified or intentionally bounded:
 
-- OpenCode 2.4.2's global event stream is volatile. It is supplementary evidence.
+- OpenCode's global event stream is volatile. It is supplementary evidence.
 - In a fresh isolated probe, experimental session-log reads returned only
   `log.synced` on repeated reads and after restart, while persisted messages
   survived. Klipspringer does **not** depend on this endpoint for retention.
@@ -851,7 +850,7 @@ syntax checks. `make test-install` exercises the installer contract. Repository
 workflow and development setup are documented in [AGENTS.md](AGENTS.md),
 [.agents/workflow.md](.agents/workflow.md) and
 [.agents/repository.md](.agents/repository.md). Integration
-uses the compiled Go CLI, real OpenCode 2.4.2 and
+uses the compiled Go CLI, real OpenCode 2.7.0 and
 Blesbok, disposable Sassaby mounts, loopback mock providers and synthetic secrets.
 It covers owned execution, capture/collect, auxiliary generation, compaction,
 stateless correlation, permission denial, retained history and native restart.
@@ -1199,7 +1198,7 @@ and validates them against this repository's correlation wire rules before
 starting processes. The supervisor replaces ambient review-ID variables. Its authenticated
 loopback forwarding handler freezes that pair and assigns a unique caller ID to
 every native model request. Session hooks preserve those same IDs; the handler
-also covers stateless generation, which OpenCode 2.4.2 does not send through its
+also covers stateless generation, which OpenCode does not send through its
 session HTTP hooks. Streaming and cancellation pass through to Blesbok.
 
 The handler records compact dispatch/response metadata before forwarding or

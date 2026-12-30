@@ -156,7 +156,7 @@ func captureExternalRuntimeFixture(t *testing.T, bound bool) {
 		}
 		v := map[string]any{"data": []any{}}
 		if r.URL.Path == "/api/info" {
-			v = map[string]any{"version": "2.4.2", "pid": os.Getpid()}
+			v = map[string]any{"version": SupportedOpenCode, "pid": os.Getpid()}
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	}))

@@ -8,6 +8,8 @@ https://ayode.institute
 
 # Go runtime validation
 
+Admission note (2026-12-30): the current supported OpenCode version is 2.7.0. The measurements below were recorded on 2026-11-29 against OpenCode 2.4.2 and remain historical.
+
 These are isolated prototype measurements from 2026-11-29. They do not constitute
 an accepted implementation review, production adoption, or merge approval.
 
