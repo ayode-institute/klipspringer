@@ -45,7 +45,7 @@ answer; puku is a static index, not proof of behaviour.
 
 Every change travels the same five steps: plan, plan review, implement, review,
 merge. The normative description is [.agents/workflow.md](.agents/workflow.md);
-the state machine is [.agents/machine.json](.agents/machine.json); this
+the state machine is [.agents/state-machines/repository-change.json](.agents/state-machines/repository-change.json); this
 repository's layout, commands and prerequisites are
 [.agents/repository.md](.agents/repository.md).
 
