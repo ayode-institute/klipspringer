@@ -359,7 +359,7 @@ loop:
 					return err
 				}
 				info, ok := infoValue.(map[string]any)
-				if !ok || info["version"] != "2.4.2" {
+				if !ok || info["version"] != SupportedOpenCode {
 					return ErrOperation
 				}
 				expected, ok := server["pid"].(json.Number)

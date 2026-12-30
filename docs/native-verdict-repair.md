@@ -30,7 +30,7 @@ trusted request, including its receipt and multi-issue requirements. Runs that
 already superseded a provider-error emission are not eligible for formatting
 repair; their original format failure is retained without another admission.
 
-OpenCode 2.4.2's prompt request has no per-turn tools or permissions property
+OpenCode's prompt request has no per-turn tools or permissions property
 and rejects extra properties. The session's existing read-only grants remain
 unchanged. The tool prohibition is enforced by refusing any formatting-turn
 tool execution, even a valid read of an already granted file; it is not a claim

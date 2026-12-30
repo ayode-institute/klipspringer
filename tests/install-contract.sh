@@ -16,7 +16,7 @@ for command in bash sh sleep dirname cat uname git go mktemp rm mkdir cp chmod m
 done
 cat > "$work/path/opencode" <<'MOCK'
 #!/usr/bin/env bash
-printf 'opencode v2.4.2\n'
+printf 'opencode v2.7.0\n'
 MOCK
 for dependency in sassaby blesbok; do
     cat > "$work/$dependency/install.sh" <<'MOCK'

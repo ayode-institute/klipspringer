@@ -51,7 +51,7 @@ Use no paid inference for tests.
 - Never hide a capture gap and never acknowledge an uncommitted journal write.
 - Preserve the existing behavioural obligations in `docs/go-runtime-test-map.json`,
   plus the new-format failure controls.
-- Preserve OpenCode 2.4.2 admission and its runtime probes.
+- Preserve OpenCode 2.7.0 admission and its runtime probes.
 - Keep only the in-process plugin in JavaScript; the reusable review engine is
   not part of this module.
 - Old capture formats are outside this implementation: leave them untouched.

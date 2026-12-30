@@ -19,7 +19,7 @@ not part of this module: it lives with the client that owns review policy. This
 module supplies the runtime and the generic
 mechanisms that engine consumes (`journal`, `rawjson`, local state/telemetry,
 `owned`, `envpolicy`). Repository-specific policy and posting stay in consuming
-adapters. Preserve OpenCode 2.4.2 admission and its runtime probes.
+adapters. Preserve OpenCode 2.7.0 admission and its runtime probes.
 
 Run make check, make test and make test-integration with real local dependencies,
 loopback sockets and disposable Sassaby mounts. Use no paid inference for tests.

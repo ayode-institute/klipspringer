@@ -4,7 +4,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 // https://ayode.institute
 
-// OpenCode 2.4.2 Promise server plugin. No external runtime dependencies.
+// OpenCode 2.7.0 Promise server plugin. No external runtime dependencies.
 import { randomUUID, createHash } from 'node:crypto';
 import { existsSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
@@ -507,7 +507,7 @@ export default {
         editor.update(agent.id, value => { value.model = {providerID, id: process.env.KLIP_MODEL}; });
       }
     });
-    await emit('plugin.ready', {version: '2.4.2', hooks: ['session', 'tool', 'shell', 'permission']});
+    await emit('plugin.ready', {version: '2.7.0', hooks: ['session', 'tool', 'shell', 'permission']});
     return async () => {
       permissionClosed = true;
       if (permissionIterator && typeof permissionIterator.return === 'function') {

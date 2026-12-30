@@ -27,7 +27,7 @@
       "tests": ["internal/app:TestNumericNativeSettingIsNotAGlobalSecret", "internal/configuration:TestConfigurationCredentialKeysAndNumericMetadata"]
     },
     {
-      "behavior": "Real OpenCode 2.4.2, Blesbok and disposable Sassaby launch through both public configuration interfaces",
+      "behavior": "Real OpenCode 2.7.0, Blesbok and disposable Sassaby launch through both public configuration interfaces",
       "tests": ["internal/app:TestRealOwnedRuntimeCapturesAndDrains", "internal/app:TestRealJSONConfigurationCapturesAndDrains"],
       "requirements": ["KLIP_BINARY", "BLESBOK", "OPENCODE", "SASSABY", "KLIP_FUSE_TEST=1"],
       "note": "Synthetic loopback provider only; asserts accepted configuration readability during the run and sanitized parameter delivery to the model."

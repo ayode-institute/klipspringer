@@ -55,4 +55,4 @@ a private channel without copying or sharing unnecessary data.
 The MIT License permits use of the software; it does not authorize testing of
 hosted services or systems belonging to others.
 
-This unreleased implementation currently supports only the tested OpenCode 2.4.2 adapter.
+This unreleased implementation currently supports only the tested OpenCode 2.7.0 adapter.

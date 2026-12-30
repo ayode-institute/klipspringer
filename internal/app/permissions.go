@@ -151,7 +151,7 @@ func roleMCPAllowlist(cfg map[string]any, role string) ([]mcpAllowlist, error) {
 	return entries, nil
 }
 
-// openCodeCoreAction is the action name OpenCode 2.4.2's core MCP tool plugin
+// openCodeCoreAction is the action name OpenCode 2.7.0's core MCP tool plugin
 // asserts for a server tool. Its namespace sanitizer replaces characters
 // outside [A-Za-z0-9_-] with underscore; configured names with hyphens keep
 // them.
@@ -178,7 +178,7 @@ func openCodeCoreAction(server, tool string) string {
 // last-match-wins: base rules first, then broad MCP denies, then each server's
 // explicit tool allows, then the native denials that must never be widened by
 // an allow rule. Both the OpenCode V2 mcp__<server>__<tool> contract and the
-// installed 2.4.2 core <server>_<tool> action are emitted so the same
+// installed 2.7.0 core <server>_<tool> action are emitted so the same
 // restriction is visible to the documented parser and enforced at runtime.
 func buildRolePermissions(cfg map[string]any, role string, base []permissionRule, declaredServers []string) ([]permissionRule, error) {
 	entries, err := roleMCPAllowlist(cfg, role)
