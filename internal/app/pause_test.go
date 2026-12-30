@@ -158,7 +158,7 @@ func TestPauseAndResumeControlTheGatewayAndGateFile(t *testing.T) {
 	collectorServer := httptest.NewServer(collector.handler())
 	defer collectorServer.Close()
 	pid := pauseInstance(t)
-	dir, err := os.MkdirTemp("/tmp/opencode", "klipspringer-pause-")
+	dir, err := os.MkdirTemp(t.TempDir(), "klipspringer-pause-")
 	if err != nil {
 		t.Fatal(err)
 	}
