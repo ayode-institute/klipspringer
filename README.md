@@ -21,8 +21,10 @@ credentials and instruction repositories belong outside this project.
 
 *A klipspringer (Oreotragus oreotragus) on a rock outcrop in Serengeti National Park, Tanzania; the species lives on rocky kopjes and cliffs across eastern and southern Africa. Photograph: Charles J. Sharp, CC BY-SA 4.0, via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Maasai_klipspringer_%28Oreotragus_oreotragus_schillingsi%29_male_Serengeti.jpg).*
 
-The adapter targets **OpenCode 2.7.0**. Other versions fail initialization rather
-than silently using an incompatible plugin/API. The supervisor and collector are
+The adapter targets **OpenCode 2.7.0**. Other versions fail initialization in
+`run`, `capture` and the installed plugin rather than silently using an
+incompatible plugin/API; `collect` currently checks only `/api/info.pid` and does
+not enforce the version. The supervisor and collector are
 subcommands of the one Go executable. Only the in-process OpenCode
 plugin is JavaScript; both plugin assets are embedded in the selected Go binary.
 The structured review engine is not part of this module: a repository adapter
@@ -46,8 +48,6 @@ telemetry, and the `@session` identity written through Blesbok.
 - [Secret policy and reconstruction limits](#secret-policy-and-reconstruction-limits)
 - [Validation and development](#validation-and-development)
 - [Capture for an externally owned runtime](#capture-for-an-externally-owned-runtime)
-- [Repository coordinator engine](#repository-coordinator-engine)
-- [Review correlation prototype](#review-correlation-prototype)
 - [Status and versioning](#status-and-versioning)
 - [License](#license)
 - [About ĀYŌDÈ](#about-āyōdè)
@@ -75,8 +75,9 @@ clones the public Sassaby and Blesbok repositories and invokes their installers,
 then runs Klipspringer's Go tests and installs a native executable, the canonical
 plugin sources and LICENSE under `~/.local`. Sassaby installation may need sudo for
 FUSE packages. Installation does not mount a filesystem, start a server or make
-model requests. `./install.sh --check` checks installed commands and FUSE access;
-the exact OpenCode version is checked with isolated state at each launch.
+model requests. `./install.sh --check` checks `go`, `blesbok`, `sassaby`, exact
+OpenCode 2.7.0 and `/dev/fuse` access (it does not check `git`/Linux itself); the
+exact OpenCode version is also checked with isolated state at each launch.
 
 `KLIP_INSTALL_ROOT` changes the Klipspringer prefix. Set `KLIP_SASSABY_SOURCE` and
 `KLIP_BLESBOK_SOURCE` to reviewed local dependency checkouts to avoid cloning.
@@ -131,16 +132,23 @@ klipspringer run \
 The ready JSON reports the authenticated OpenCode URL, session ID, both run
 locations and supervisor PID. The server uses Basic authentication with username
 `opencode` and `KLIP_OPENCODE_PASSWORD`. If omitted, a random password is generated
-in memory for internal use; it is never printed. Use the V2 API or a compatible
-OpenCode client to interact with that session. Without `--prompt-file`, the session
-starts idle. The foreground supervisor runs until SIGINT/SIGTERM; `--duration N`
-stops it N seconds after initialization. A duration is a time limit, not proof
-that an agent completed its task; inspect session records for that outcome.
+in memory for internal use. `steer` and `pause`/`resume` intervention records
+read credentials from the supervisor's own environment, so launch with
+`KLIP_OPENCODE_PASSWORD` (required for `steer` authentication) and
+`KLIP_COLLECTOR_TOKEN` (for steering and pause/resume records) exported; generated
+secrets are not present in the supervisor's own `/proc/<pid>/environ`. Without
+`--prompt-file`, the session starts idle. The foreground supervisor runs until
+SIGINT/SIGTERM; `--duration N` stops after N seconds of active time beginning
+after readiness and prompt submission, excluding paused wall time; `0` disables
+the duration limit. A duration is a time limit, not proof that an agent completed
+its task; inspect session records for that outcome.
 
 `klipspringer steer --ready-file PATH --text TEXT [--interrupt]` delivers one
 instruction into a running session (OpenCode `steer` delivery) and prints a JSON
 result; every attempt is recorded as `steer.issued` or `steer.refused` in the
-run's collector.
+run's collector (it returns before emitting for empty text, missing/unreadable
+ready file, dead instance or missing password; a failed `--interrupt` after a
+successful prompt leaves `steer.issued` without `steer.refused`).
 
 `klipspringer pause --ready-file PATH` and `klipspringer resume --ready-file PATH`
 pause and resume a running step at its next response/tool boundary without
@@ -188,8 +196,12 @@ records the `toolsPath` the status reader observes; old ready documents without
 it cannot claim an effective pause unless the tool side is known.
 
 `klipspringer env --run-config /absolute/launch.json [--json]`
-prints the effective child environment (name, source, value) a launch would
-produce, without launching.
+prints the host-inherited, computed OpenCode/XDG/TMPDIR and `child-environment`
+portion of the child environment (name, source, value) a launch produces, without
+launching. It does not include runtime-owned launch variables (identity
+`IDENTITY_*`, lease/shell policy, collector/gateway/plugin tokens or URLs,
+attribution, pause gate) and does not evaluate the identity or server-limits
+files; `Explain` also labels inherited `SSL_CERT_FILE`/`SSL_CERT_DIR` as computed.
 
 Applications can use `klipspringer run --run-config /absolute/path/launch.json`
 instead of individual launch flags. The closed version-1 envelope has exactly
@@ -207,7 +219,7 @@ For example:
     "state-root": "/private/runtime",
     "storage-root": "/home/user/eland",
     "sassaby-root": "/private/sassaby",
-    "cwd": "/workspace/project",
+    "projectDirectory": "/workspace/project",
     "registry-leaf": "/private/sassaby/project/00/00/00/42/project-00000042",
     "issue-ref": "ayode-institute/project#42",
     "step": "planned-1",
@@ -221,9 +233,13 @@ JSON launch options cannot be mixed with command-line overrides. Unknown options
 duplicates, invalid types, unsupported versions and relative input/state paths
 refuse before child startup. The launch document, each input and the combined
 accepted document are each bounded to 8 MiB. Routing configuration, instruction
-manifest, validation report, MCP configuration, permissions and prompt are read
-once before startup; operational copies use those frozen bytes. Relative source
-roots in the manifest are resolved against its original location.
+manifest, validation report, MCP configuration (`--mcp-config`), permissions and
+prompt are read once before startup; operational copies use those frozen bytes.
+Relative source roots in the manifest are resolved against its original location.
+`--mcp-worktree` is the exception: the envelope parser does not require it to be
+absolute and it is not part of the frozen `configuration.json`; its declaration
+file is read directly when the step starts (a relative path resolves against the
+supervisor process cwd).
 
 The accepted document is published as JSON Schema in
 `internal/cli/runconfig.schema.json`. It is generated from the flag table,
@@ -271,6 +287,14 @@ Additional options:
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--mcp-worktree PATH` | JSON MCP declaration (`{"servers":[{"name","path","build","args","ready"}]}`) whose servers are built from the worktree HEAD, started on loopback and stopped with the step |
+| `--mcp-config PATH` | External MCP configuration document (frozen input); replaces the declared `mcp` object for OpenCode |
+| `--prompt-file PATH` | Prompt submitted at startup after readiness |
+| `--duration SECONDS` | Active time limit after readiness/prompt submission (0 disables; paused time excluded) |
+| `--tmpdir PATH` | Existing private directory used as `TMPDIR`/`{{scratchDirectory}}` (does not change `tmpdir-root`) |
+| `--tmpdir-root PATH` | Root for the per-run operational directory (default `/dev/shm`) |
+| `--child-environment NAME=mode:value` | Repeated child-environment entry (`replace`, `prepend`, `append`, `unset`, `pass`) |
+| `--run-config PATH` | Read the closed version-1 launch envelope instead of flags |
+| `--review-id ID`, `--review-segment-id ID`, `--attribution-*` | Review-correlation and run attribution inputs |
 | `--registry-leaf PATH` | Absolute issue leaf carrying the `@session` identity; required for every run |
 | `--issue-ref OWNER/REPO#N` | Canonical issue every row names; required for every run and validated as `owner/repository#number` |
 | `--step NAME` | Route step recorded on those rows; required for every run |
@@ -285,12 +309,28 @@ Additional options:
 | `--live-links` | Create an owned local live symlink under `<state-root>/live/`; disabled by default |
 | `--offline-test` | Blesbok's offline override, accepted only when every provider URL is loopback |
 
+Klipspringer does not expose an MCP server or MCP tools. It only configures
+OpenCode to call external MCP servers declared by `--mcp-worktree` or
+`--mcp-config`, builds/launches those declared servers, and generates
+OpenCode's MCP permission rules.
+
 A step that needs MCP tools names them in a declaration passed with
 `--mcp-worktree`. Each server is built from the worktree's committed HEAD (a tool
 path carrying uncommitted changes is refused), started on a loopback port,
 health-checked, recorded as `mcp.json` beside its declaration, and stopped with
-the step. A step that declares none gets none; an explicit `--mcp-config` still
-replaces the declared `mcp` object.
+the step. The launcher appends `--listen 127.0.0.1:<free-port>` to declared
+`args`, uses default ready path `/`, and enforces a 5-minute build timeout and
+30-second startup readiness timeout. Builds land under
+`<declaration-dir>/mcp-build/<name>/<name>` with a `.stamp` file (or
+`<server-path>/.build/<name>` when there is no declaration directory); only a
+literal `-o` argument is rewritten. Server processes receive a restricted
+environment: `cleanEnv()` plus declared `child-environment` entries, `SASSABY_ROOT`
+and `KUDU_LEASE_GATE`; they do not receive OpenCode/gateway/agent secrets.
+`mcpServerConfig` attaches `X-Kudu-Lease-Id` when a lease is present and the
+attribution headers (`X-Modelrouter-Issue`, `-Entry-Point`, `-Work-Path`, `-Run`).
+A step that declares none gets none. If both `--mcp-worktree` and `--mcp-config`
+are given, the worktree servers are still built, started and owned, and then
+`--mcp-config` replaces OpenCode's `mcp` object.
 
 The selected role's effective configuration supplies its MCP allowlist under
 `agents.<role>.mcp`, as an array of `{"server": "...", "allowedTools": [...]}`
@@ -325,7 +365,9 @@ fixture generates its own loopback provider and synthetic credentials.
 
 ## Configuration files
 
-Klipspringer has no general user-level launch configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads the standardized operator identity file `$XDG_CONFIG_HOME/klipspringer/identity.json` (default `~/.config/klipspringer/identity.json`) when present, whose `github` object supplies the fleet's `IDENTITY_*` variables. The old `<storage-root>/.config/identity.json` path remains a deprecated fallback and emits a warning when used; the standardized path wins when both exist. The explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
+Klipspringer has no general user-level launch configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads the standardized operator identity file `$XDG_CONFIG_HOME/klipspringer/identity.json` (default `~/.config/klipspringer/identity.json`) when present, whose `github` object supplies the fleet's `IDENTITY_*` variables. Accepted `github` keys are `implementation-username`, `commit-username`, `commit-email`, `review-username`, `merge-username`, and `issue-management-username`; `version` is ignored, and a missing or malformed file silently yields no variables (read only by `run`, not `capture`/`collect`). The old `<storage-root>/.config/identity.json` path remains a deprecated fallback and emits a warning when used; the standardized path wins when both exist. Identity variables are injected before `child-environment` is applied, and `child-environment` does not refuse `IDENTITY_*`, so a step declaration can override them. The explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
+
+Running the CLI exits `0` for `--help`/`--config` help, `2` for invalid arguments, an invalid `run --run-config` envelope, `env` with an invalid run configuration, or guardian misuse, and `1` for operation/runtime failures. The parser still registers a retired `validate-launch-spec` operation with no handler, which exits `1`.
 
 It also reads the optional operator limits file `$HOME/.config/server-limits.json` when present. The full shared operator document may also carry `host`, `step`, `goCheck` and `concurrency` sections owned by other components; Klipspringer reads and validates its `shell` section, while unknown top-level fields are still refused:
 
@@ -352,8 +394,8 @@ Options that shape the child environment and its paths:
 | Option | Meaning |
 |---|---|
 | `projectDirectory` | the project directory; `{{projectDirectory}}` expands to it. The deprecated `cwd` key is used only when `projectDirectory` is absent. |
-| `tmpdir` | an exact scratch directory (overrides `tmpdir-root`) |
-| `tmpdir-root` | the filesystem the per-run scratch is created on (default `/dev/shm`) |
+| `tmpdir` | an existing private directory used as `TMPDIR` and `{{scratchDirectory}}`; does not change `tmpdir-root` |
+| `tmpdir-root` | the root under which the per-run operational directory (`working`, including XDG dirs, OpenCode config/data/state/cache and database) is created (default `/dev/shm`) |
 | `child-environment` | repeated `NAME=mode:value` entries |
 
 `child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `KLIP_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), specific loader hooks (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASH_ENV`, `ENV`, …) and credential names are refused by name.
@@ -414,7 +456,10 @@ empty). Leading variable assignments, common wrapper commands (`env`, `command`,
 `-c` strings, `eval` command strings and statically extractable `$()` and
 backtick substitutions are inspected. A blocked name that is merely an argument,
 search pattern or quoted text (`rg 'go build' docs`, `echo "go test"`, `grep
-govulncheck file`) is not denied. `shell.create.before` refuses the same commands
+govulncheck file`) is not denied. Common direct forms are inspected, but
+`env -S`/`--split-string` arguments and interpreter options that take an argument
+(such as bash `-O extglob -c`) are not inspected, so those forms can evade the
+blocked-name check. `shell.create.before` refuses the same commands
 as a backstop. Denied evaluations are still emitted as `permission.evaluate`
 telemetry.
 
@@ -425,9 +470,11 @@ listed run tree is readable because it is part of the step's log.
 
 Every permission ask that remains unresolved is recorded in
 `permission.json` in the step directory, emitted as `permission.escalated`, and
-rejected through `permission.reply` with a named blocker. The step then ends;
-there is no interactive wait and no silent pending request. No model—including
-the arbiter—is a permission authority.
+rejected through `permission.reply` with a named blocker; there is no interactive
+wait and no silent pending request. The rejection message instructs the model to
+record the blocker and end the step, but the plugin does not itself interrupt the
+session (unlike the question escalation path, which calls `stopStep`/interrupt).
+No model—including the arbiter—is a permission authority.
 
 
 ## Architecture and process ownership
@@ -458,7 +505,10 @@ Use a cgroup/container when that stronger containment is required. Shutdown
 records distinguish observed executable exit codes from termination requests.
 
 OpenCode uses a private operational directory under the configured scratch root
-(`--tmpdir-root`, default `/dev/shm`; `--tmpdir` replaces the per-run directory),
+`tmpdir-root` is the root under which the per-run operational directory (`working`,
+including XDG dirs, OpenCode config/data/state/cache and database) is created
+(default `/dev/shm`); `--tmpdir` supplies an existing private directory used as
+`TMPDIR` and `{{scratchDirectory}}` and does not change `tmpdir-root`.
 isolated XDG/config/cache locations, a private database and a restricted
 environment.
 Provider credentials are passed only to Blesbok; OpenCode gets the local gateway
@@ -515,50 +565,6 @@ later hook's modification; serialized HTTP/provider requests establish what was
 actually sent. Raw instruction source edits during a run do not replace the
 initial snapshot; use a new run for a new source bundle.
 
-### Coordinator read-history window
-
-Small control documents are retained across request projections: the per-run
-repository access receipt, caller metadata, generated scope and source locator,
-and selected guidance, in that priority order. Selection uses only exact native
-grants, admits at most 128 KiB per input and 256 KiB of input bytes in total;
-large scope/index files remain recoverable windowed inputs. This selection budget
-is not a bound on serialized requests or repeated reads. The gateway's normal
-context admission remains authoritative.
-
-An omitted historical page is not a new tool result or a failed read. Its marker
-carries the original native read input so the reviewer can recover that exact
-permitted range when needed. The task prompt permits this recovery while still
-avoiding unnecessary rereads of content currently present. Missing real page
-content, failed reads of declared targets and malformed native output remain
-disqualifying; markers provide neither source contents nor new read credit. A
-refused read outside the declared manifest is recorded separately and earns no
-source credit. It does not invalidate otherwise complete declared coverage. A
-failed declared read cannot be reclassified as that exception, and a refusal
-cannot replace any required affected-file or search-hit read. This distinction matters at
-verdict time: a reviewer must still have the exact receipt and enough evidence to
-justify its conclusions, not merely a record that reads once happened.
-
-Gateway-backed coordinator reviews keep new native read results complete when
-first sent. On later requests, the owned gateway plugin replaces the oldest
-successful read-text results above a 1 MiB rolling window with explicit
-byte-count/SHA-256 omission markers. A result becomes eligible only after an
-outbound primary request included that exact call ID and result version. New
-sessions and changed result versions receive the complete result again. The
-reviewer can reread an approved source whenever the omitted text is needed.
-The window retains a measured ten-page patch traversal together: the former
-512 KiB window dropped its opening page before the last page arrived, allowing
-repeated traversals without advancing source coverage. This is a bounded
-retention choice, not a guarantee that every patch fits or a coverage waiver.
-
-This is a request projection, not native-history compaction. It preserves system
-instructions, user task text, assistant analysis, tool inputs/call IDs, errors and
-non-read results. Native history, full raw capture and read receipts retain the
-original bytes; an omission marker is never a new read receipt. The context hook
-capture may precede the projection, so the serialized HTTP request remains the
-authority for what was sent. Automatic model compaction stays disabled. A large
-new batch or non-read history can still exceed the gateway budget and is refused;
-this window does not relax context limits or guarantee arbitrary request sizes.
-
 ## Capture surfaces
 
 | Source | Captured evidence |
@@ -579,7 +585,10 @@ configures on a socket it binds before starting the gateway: the gateway's
 first postings wait in the accept queue rather than being refused. Delivery is
 the gateway's own non-fatal path — an unreachable collector is a logged sink
 failure in the gateway, never a failed request, and a run with no collector is
-exactly what it was.
+exactly what it was. The launcher-only emergency switch `KLIP_DISABLE_RECORD_SINK`
+(non-empty) suppresses the gateway's record-sink arguments and makes
+`blesbok.event` delivery incomplete; it is distinct from the normal non-fatal
+collector-unavailable behavior.
 
 The collector preserves complete available files, not only transcript previews.
 Files are captured immediately from tool result references; shell output API pages
@@ -656,10 +665,14 @@ the `blesbok.run` event links them. Date and time come from one UTC instant;
   state/supervision.json                 Klipspringer's atomic snapshot
   state/liveness.json                    Blesbok's atomic snapshot
   logs/<run-id>/telemetry/tools.jsonl       Klipspringer tool telemetry
+  logs/<run-id>/telemetry/control-events.jsonl  control audit
   logs/<run-id>/telemetry/...               Blesbok provider/summary telemetry
-  logs/<run-id>/...                         run console and raw inputs
-  plans/<run-id>/ evidence/<run-id>/           planner and evidence products
 ```
+
+Klipspringer writes/reads only these storage paths; `plans/<run-id>/` and
+`evidence/<run-id>/` belong to other adapter/consumer tools and are not created
+by this module. `state/liveness.json` is supplied by Blesbok and consumed by the
+tools writer.
 
 New Go runs declare `rawFormatVersion: 3` and `registrySchemaVersion: 1` in their
 manifest. The former `registryProjectionVersion` marker is no longer written;
@@ -736,7 +749,11 @@ is rejected. The journal reconstructs deduplication and shell cursors on reopeni
 An exclusive advisory lock prevents two collectors from writing one run or
 validating a run while it remains open.
 
-Raw write/redaction failures stop acceptance and cause supervisor shutdown. A
+Raw journal write failures stop acceptance and cause supervisor failure/shutdown.
+An event that cannot be redacted is not stored; the collector records a
+deterministic `collector.gap` (`source: event-redaction`, `reason:
+redaction-refused`, `recoverable: false`, `eventKind`) and acknowledges the hook
+with 202 so one malformed event does not end the run. A
 registry or mount failure no longer gates capture acknowledgement: the raw event
 is durable, and Klipspringer writes no projection row. API polling failures and
 live-event disconnections produce explicit gap records. Idle event streams stay
@@ -781,43 +798,6 @@ are recorded at gateway launch and sent on model requests. The header names are
 declared here, once: the gateway is launched with the same `-attribution-header`
 mapping the plugin receives, so neither side carries a copy of a name the other
 must match. The dispatcher must set `--state-root` to its approved agent-records root.
-
-### Interrupted coordinator model turns
-
-The coordinator can retry a Blesbok `partial_stream` failure inside the same
-owned OpenCode 2.7.0 session. It first proves that the failed assistant and its
-matching failed-idle marker form the final suffix, with no tool parts or complete
-verdict in that failed response. Completed reads remain bound to their original
-message IDs, tool IDs and current source bytes. Pending permissions, forms, inbox
-work, changed inputs or routing, and uncertain tool execution refuse recovery.
-
-Before changing native history, it writes an exclusive, private, fsynced
-`interrupted-turn-NN.json` beside the coordinator prompt artifact. This contains
-the redacted completed prefix, failed suffix, session/message identifiers and
-content digests. The native revert removes only the failed suffix; an exact
-prefix comparison must pass before admitting a continuation. Findings in completed
-messages remain available. Text or findings present only in the failed partial
-response are archived as diagnostics and are not supplied to the resumed model.
-Ambiguous revert
-or prompt writes are never repeated. The artifact remains available when a later
-step fails. `execution.turnRetries` links these artifacts and records admissions
-and outcomes; all observed calls still contribute their reported usage once,
-even if retry admission or waiting fails.
-The raw journal holds records and references, not these payload bodies; local
-telemetry carries sizes and digests, never the body.
-
-At most two coordinator retries are admitted, with cancellable one- and two-second
-backoffs under the existing invocation context. They retain the original step
-bound, source coverage, verdict checks and formatting-only tool restriction.
-A stream that already contains a complete verdict is not retried. The pinned
-runtime can also continue a measured early-content EOF itself; that retained
-failed emission is recognized only alongside a single valid later final, without
-another coordinator admission.
-
-This is same-session recovery while the owned runtime is alive. These evidence
-files do not authorize import into another worker, restore a dead runtime, reset
-a review-attempt budget or grant an approval. Portable checkpoints and recovery
-after worker loss remain separate work.
 
 ## Secret policy and reconstruction limits
 
@@ -952,404 +932,6 @@ this mode does not own or terminate the caller's native process.
 For owned runs, `--tmpdir` accepts an existing private directory owned by the
 caller. The dispatcher uses it to preserve its socket-path length bound. Without
 that option, scratch is created inside the supervisor's private temporary tree.
-
-## Repository coordinator engine
-
-The reusable Go execution engine — native runtime ownership, read-only policy,
-instruction verification, target binding and verdict/evidence validation —
-belongs to the adopter that owns review policy, not to this module. This repository supplies
-its runtime and the storage mechanisms it calls. Repository adapters own their MCP/CLI surfaces, role-to-workflow
-policy, GitHub posting and other repository-specific actions. No private role
-instructions are shipped in this public module. The existing engine supports PR
-review and cross-check workflows; extracting it does not grant write capabilities.
-
-A trusted launcher first starts Blesbok with the complete external manifest. It
-then prepares an instance from Blesbok's stored snapshot:
-
-```sh
-klipspringer prepare-coordinator \
-  --instruction-snapshot "$gateway_run/instructions/manifest.json" \
-  --target-directory /path/to/reviewed-repository \
-  --role reviewer \
-  --state-root "$root" --sassaby-root "$root/sassaby" \
-  --ready-file /path/to/private/coordinator-ready.json
-```
-
-Preparation creates another run under
-`raw/<host>/<date>/<time>-<pid>-<role>/`. `coordinator.json` records the canonical
-target and snapshot hash. `instructions/manifest.json` and its exact `files/`
-inventory remain authoritative on disk. The raw journal is the only record; no
-Sassaby projection is written. State must be outside the target directory.
-Preparation failure withholds readiness and preserves raw evidence for repair.
-
-The adapter passes the receipt's `instructionManifest` and `targetDirectory` to
-`coordinator.LoadInstance` once at startup. The instance retains identity and hash
-metadata, reads the stored bytes when constructing a runtime, and refuses changed
-snapshot bytes. It never follows the manifest's original authoring roots or
-rediscovers skills in the target checkout. Requests cannot replace the target or
-role; changing either requires a new instance and gateway. Task attachments are
-review evidence, not additional instruction sources. Exact manifest coverage and
-reference closure are checked before readiness; unlisted files are refused.
-
-Review policy is selected at startup by `Options.PolicyContractInstructionID`,
-which must name exactly one file in that snapshot; `PolicyContractPath` is the
-logical path a submitted receipt must name. The coordinator verifies the stored
-policy's SHA-256, length and Git blob identifier, and separately binds the result
-to the target commit and tree. It never looks for that policy in the target
-repository. Missing selections, substituted receipts and changed snapshots
-refuse. Results disclose the snapshot digest and file ID as policy authority;
-receipt source commit/tree remain unverified provenance because a portable
-snapshot need not contain their Git objects. Legacy library callers without an
-Instance retain candidate-Git verification.
-
-Native HTTP body failures retain only a fixed reason (`deadline`, `cancelled`,
-`unexpected-eof`, `read-error` or `oversize`) and measured byte counts in
-`execution.httpBodyFailure`. Response bodies, URLs and raw transport errors are
-not included. These diagnostics do not change timeouts, size bounds or verdict
-gates.
-
-
-Review evidence preparation is separate from review execution. A complete
-caller-supplied patch can carry immutable base/head commit IDs; the engine verifies
-its canonical Git bytes, records the actual merge base and patch digest, and
-retains the existing fresh-base gate. Hunk content cannot introduce file headers.
-New native reviews read exact verified patch bytes through `repo_read`, including
-long physical lines. NUL-bearing patches fail text admission explicitly; they are
-retained verbatim and never silently converted into a replacement document.
-
-`PreparePRReviewEvidence` computes an unchanged adequacy diagnosis and proposes
-missing context paths, including sources containing undispositioned documentation
-hits. The original missing-evidence entries remain intact. It has no verdict or
-posting capability. A consumer must
-supply those files to a new review, which independently recomputes all coverage
-and source-read checks. It cannot turn unresolved engines or symbols into passes.
-
-Go value declarations use a separately labeled conservative AST identifier
-inventory of every committed Go blob, including build-tagged files. Deleted Go
-sources require both base and head inventories; deleted-path accounting also
-requires the exact old regular-file or symlink blob and its mode, plus proven
-absence as a file at head. A replacement directory is recorded by its tree ID;
-symlink targets are never followed. Graphify rejects malformed caller entries
-and ambiguous node IDs. Immutable textual sweeps use four workers while
-preserving each original query, output and error. Graphify queries bind to
-the changed definition's source and stable node identity, with at most four
-concurrent queries. If a unique declaration cannot resolve by name, its verified
-unique node ID is queried and both name and ID attempts are retained. Repeated
-immutable Git reads share an invocation-local cache.
-Repository-specific artifact relationships are supplied by trusted adapter code
-through `Options.ArtifactClosures`. The core provides committed blob reads and
-records their digests; unsupported kinds and incomplete proofs still block.
-
-
-Native initialization and cleanup have these phase budgets:
-
-- Owned process readiness, runtime verification and startup policy settlement:
-  one shared 30-second, parent-cancellable window
-  (`reviewgate/coordinator/opencode_runtime.go`, `ocStartRuntime`). Before that timer
-  starts, a modelrouter gateway progress probe may use three seconds plus
-  one ten-second transport retry (`reviewgate/coordinator/opencode_gateway_progress.go`,
-  `newOCGatewayProgress`). Enabled capture also has its own 30-second
-  readiness window (`reviewgate/coordinator/opencode_capture.go`, `startCapture`).
-  These sequential phase limits are not an overall startup deadline.
-- Initial policy settlement and model readiness: a shared 30 seconds, cancelled
-  immediately after readiness returns (`reviewgate/coordinator/opencode.go`, `ocRunNative`).
-- Calls through openCodeClient.call: at most 15 seconds, bounded by their parent
-  (`reviewgate/coordinator/opencode_api.go`, `openCodeClient.call`). The admitted review's
-  long-poll session wait uses `openCodeClient.request` directly
-  (`reviewgate/coordinator/opencode_api.go`, `ocWait`); it has
-  no 15-second timer and remains bounded by parent cancellation and the review
-  inactivity watchdog.
-- Permission canary checks: the review parent and per-call bounds, without a
-  separate phase timer (`reviewgate/coordinator/opencode.go`, `ocCanaryPolicy`). Every check
-  must succeed. Canary-session DELETE cleanup separately uses a detached
-  one-second context so cleanup can run after parent cancellation.
-- Post-canary policy settlement: a fresh parent-derived 30 seconds, cancelled
-  immediately when settlement returns (`reviewgate/coordinator/opencode.go`, `ocRunNative`).
-
-Runtime teardown follows this order (`reviewgate/coordinator/opencode_runtime.go`,
-`ocRuntime.close`):
-
-1. If a client and session exist, interrupt the session with a detached
-   one-second context.
-2. If capture exists, close it while its event source remains alive; allow up
-   to 30 seconds after TERM before KILL (`reviewgate/coordinator/opencode_capture.go`,
-   `ocCapture.close`).
-3. If an owned process exists, terminate and reap it. This allows one second
-   after TERM and two after KILL before final reaping
-   (`reviewgate/coordinator/opencode_process.go`, `terminateAndReapOnce`). If its readers
-   started, then allow a one-second drain wait (`reviewgate/coordinator/opencode_runtime.go`,
-   `ocRuntime.close`).
-4. Close the owned output FDs. If readers started, join them without another
-   timer.
-
-These cleanup stages do not promise an overall bounded teardown and are not
-admission budgets. Optional credential acquisition/import before settlement also
-has separate parent-derived 15-second credential requests, plus the acquisition
-handshake calls' 15-second per-call bounds (`reviewgate/coordinator/opencode_broker.go`,
-`ocAcquireCredential` and `ocImportCredential`). No shared credential-phase timer
-spans those calls.
-
-Successful slow canaries cannot consume the later settlement window. Parent
-cancellation and all permission, runtime-identity and instruction-generation
-checks still govern admission. These internal windows do not replace the outer
-watchdog described below: its inactivity default is 30 minutes
-(`reviewgate/coordinator/progress_watchdog.go`, `DefaultOpenCodeIdleTimeout`), while the
-optional hard ceiling defaults to zero, disabled (`reviewgate/coordinator/opencode_settings.go`,
-`DefaultOpenCodeMaxDuration`). They are not total review deadlines.
-
-Review preparation and execution use an inactivity watchdog (default 30 minutes).
-Distinct completed Git/graph queries, completed native tool reads and new
-assistant text/reasoning content count as observable progress. Repeated identical
-work, request starts, heartbeat updates and reconnects do not. A pending model
-call remains bounded by the inactivity window. For routed reviews, the owned
-HTTP hook stamps a unique `X-Blesbok-Progress-Scope` header only on the primary
-reviewer’s requests and strips it from hidden/other agents. The pinned runtime
-reports agent request headers in configuration without transporting them, so the
-hook is verified with a real runtime and a local synthetic provider. The coordinator
-polls Blesbok's authenticated `/v1/progress/<scope>` counter every two seconds,
-so distinct reasoning, answer text and tool arguments received upstream count even while Blesbok buffers them
-before answer commitment. Other reviews, hidden agents, duplicate frames and an
-`active` counter alone cannot renew that review. Startup refuses a gateway missing
-this versioned endpoint. A transport failure receives one retry: the initial
-request has a three-second budget and the retry ten seconds, both bounded by
-the existing parent inactivity/cancellation context. A retry alone never counts
-as progress. Attempt, transport-failure, recovered-poll and unavailable-poll counts are retained
-in execution provenance. Authentication/HTTP errors, malformed or regressing
-snapshots make the run incomplete immediately. During an already admitted session,
-transport failure after both requests is recorded as an unavailable poll and
-rechecked on a later tick. It earns no progress and never resets the existing
-inactivity deadline. Startup and completion still require a valid authenticated
-response; a run cannot finish successfully while its gateway remains unavailable.
-No-watchdog callers fail immediately after the retry. Endpoint, credential and
-scope remain fixed for the runtime.
-Native progress polling requests only the newest assistant message, using the
-runtime's filtered descending one-message page. It does not refetch historical
-message bodies on every tick. This bounded observation supplies activity only;
-the complete transcript is still recovered and validated at completion. Duplicate
-content does not renew progress, and malformed progress responses fail closed.
-Parent cancellation still wins. The owned runtime uses UTC. Its exact
-`core/date` calendar notice is recorded when a review crosses midnight; other
-system instruction updates remain refused. Calendar notices add no instruction
-files, read coverage or verdict content.
-`Options.OpenCodeIdleTimeout` configures inactivity; `OpenCodeMaxDuration` is an
-optional hard ceiling (default zero). Adapters must not impose an unrelated
-shorter default total deadline. An inactivity timeout remains incomplete.
-
-Changed symlinks are reviewed as immutable Git blob snapshots, never by following
-their targets. Preparation and execution preserve explicit caller scopes and use the same
-affected-path inventory when deriving inputs.
-Native read receipts for a staged snapshot are mapped to the original symlink
-only after the existing reviewed-blob digest/range checks. A missing or forged
-receipt still refuses a verdict.
-
-Development checks for an engine live in that engine's own module: run
-`go test ./...` and `go vet ./...` there. Adapters must test that dependency
-explicitly, since their own `go test ./...` does not traverse a separate Go
-module. Run
-`make test-integration` from the root for preparation/capture against a
-disposable real Sassaby mount, in addition to the separate coordinator checks.
-The consuming engine, in its own module, selects an absolute `KLIP_BINARY` and
-its verified hash before execution. This repository's `capture` command takes no
-binary selector and imports nothing from the target.
-
-### Original-file tools and large review source sets
-
-A managed coordinator passes up to 16,384 exact original-file identities to the
-Go capture process at startup. This data manifest does not change the fixed
-instruction snapshot. `repo_read` supports repository-relative paths and exact
-external evidence grants; undeclared external siblings remain inaccessible.
-Repository discovery can identify additional permitted source files.
-
-The original-file reader enforces canonical paths, descriptor identity, original
-home credential protections, and the complete authored restrictions. It refuses
-symlinks, nonregular files, changed generations and malformed text. Each page is
-bounded by 48 KiB including headers and labels. Physical lines above 2,000 UTF-16
-units arrive in Unicode-safe parts of at most 1,000 units. Continue using the
-returned `next line/part` cursor. No source bundle, rendered copy, readable
-sidecar or file index is created. Generated patch and scope documents preserve
-their authoritative bytes; persisted JSON remains JSON after redaction.
-
-`repo_list` lists permitted direct children in deterministic name order, with
-up to 200 entries and the same response byte bound. Pass the returned next name
-as `after` to continue. Its bounded selection heap does not grow with directory
-size or cursor position. Directory changes invalidate a continuing listing.
-External grants never authorize external directory discovery. Discovery names
-and source metadata earn no content-read credit.
-
-The built-in OpenCode read permissions retain a bounded subset of at most 256
-exact grants and their alias/admission checks. This is an adapter bound, not an
-upstream file limit; `repo_read` independently covers the full declared set.
-Primary-file classification and declared contract pairs use those same frozen
-original identities. Deep original paths remain eligible for `repo_read` without
-receiving builtin wildcard grants; canonical, protected-path and file-generation
-checks still apply.
-The reader retains at most 16,384 file generations and 1,024 directory generations
-per capture, refusing additional identities rather than forgetting earlier ones.
-
-Only actually returned original content contributes evidence. Complete lines and
-partial long-line observations are recorded separately. A partial observation
-is source-verified but never counts as complete-line coverage. Final validation
-rechecks source hashes, observed ranges and the candidate Git blob; every normal
-adequacy, verdict and posting gate still applies. Capture commits compact read
-or discovery metadata to the raw journal before releasing a successful response.
-A journal write failure refuses the tool result rather than hiding a capture gap.
-
-Old capture formats are left untouched. Existing legacy bundle decoding helpers
-remain for their prior formats, but new managed reviews do not select them.
-
-
-Review evidence outside the target repository is distinct from reviewed source.
-Only exact declared metadata, artifact and validation paths qualify; their
-observed byte and window identities are checked again at finalization, without
-Git source credit. Other external reads and source findings citing those files
-remain unbound. Large evidence-scope listings are retained as original generated
-inputs rather than repeated in the admission prompt; the native manifest and
-coverage gates retain the complete declared set.
-The scope input includes every required search-hit path and original line,
-including hits beyond the bounded report view; reading that list itself is
-not source-read evidence. Each declared affected file needs a verified read of
-a relevant range, even when full-file reading is unnecessary. Optional context
-can be skipped; affected-file and required-hit obligations cannot. Native read
-offsets and limits are positive integers: zero is not an unlimited-read sentinel.
-Native past-EOF reads may return a tail page with an
-explanatory header. The coordinator verifies the requested offset, manifest
-line count, returned range and exact source bytes before accepting that page.
-Normal shutdown stops acknowledged capture before terminating OpenCode, so the
-collector does not mistake deliberate source termination for an unexpected
-event-stream failure. Unexpected closures still produce explicit gap records.
-
-## Review correlation prototype
-
-`run --review-id REVIEW --review-segment-id SEGMENT` accepts both IDs together
-and validates them against this repository's correlation wire rules before
-starting processes. The supervisor replaces ambient review-ID variables. Its authenticated
-loopback forwarding handler freezes that pair and assigns a unique caller ID to
-every native model request. Session hooks preserve those same IDs; the handler
-also covers stateless generation, which OpenCode does not send through its
-session HTTP hooks. Streaming and cancellation pass through to Blesbok.
-
-The handler records compact dispatch/response metadata before forwarding or
-acknowledging response headers. Full request and response bodies remain owned by
-Blesbok. Invalid or conflicting IDs refuse before dispatch; an unavailable
-capture refuses the call. Calls without a review binding are explicitly
-unattributed. The live native proof joins seven calls, including stateless
-creation, to Blesbok's durable request, provider-attempt and terminal records.
-
-Coordinator-owned lifecycle records are described below. Checkpoint adoption and
-verified recovery remain pending.
-Model-boundary capture rows project the same validated correlation through this
-repository's record format and reconstruct it from verified raw bytes on restart.
-Unrelated tool bodies cannot introduce a review relationship by naming that key. No recovery or approval is implied by a transport join.
-
-
-The `capture` subprocess also accepts the paired `--review-id` and
-`--review-segment-id` flags. A bound capture reads its upstream gateway URL from
-the supplied gateway readiness file, requires the gateway bearer token, and
-starts the same owned forwarding handler before publishing readiness. Its
-receipt includes `reviewID`, `reviewSegmentID` and `gatewayURL`; the caller must
-use that endpoint for native model requests. Invalid or incomplete bindings
-remove stale readiness and refuse startup. Unbound capture retains its existing
-external-process ownership behavior. The coordinator binds each fresh gateway-backed invocation to its allocated
-artifact identity and initial segment, adopts only an exact matching owned
-receipt, and routes native provider configuration and plugin calls through that
-endpoint. Runtime catalog checks reject direct-gateway bypass or a different
-proxy endpoint. Invocation identity is separate from the re-derived source
-policy. With RegistryFactory configured, the coordinator publishes authoritative
-review/segment lifecycle records. Checkpoint adoption remains pending.
-
-### Coordinator lifecycle records
-
-Coordinator journals use the same raw format as capture. A journal append is
-fsynced and decoded before it is acknowledged; a second writer cannot adopt a
-locked stream. Typed metadata containing a known secret or a recognized credential
-pattern is refused before persistence; callers must supply already redacted
-metadata without changing identity fields. Full model payloads belong in the
-component-owned capture logs, referenced by pathname and committed extent. There
-is no registry projection: a consumer reads the raw journal and the consumer-owned
-local files.
-
-### Capture selection and reference host identity
-
-In the consuming engine (not this module), an immutable coordinator instance
-requires a content-verified `KLIP_BINARY` selector. An absent selector refuses
-before native startup, and any nonempty legacy `KLIP_PACKAGE_ROOT` refuses,
-including when both variables are set; upgrade the consuming adapter and binary
-pin together. Unbound library use without an immutable instance remains outside
-this managed-capture contract. This repository reads neither variable.
-
-Raw run directories retain the existing hostname/date/run hierarchy. Storage-v2
-state and telemetry live under `<storage-root>/<project>/<issue>/`.
-Reference `host` is an opaque SHA-256 identity derived from the local
-`/etc/machine-id`; the machine-id itself is never persisted. The run record
-separately names `host` for directory provenance and `hostId` for verification.
-`record.VerifyExtent` re-reads the reference's exact extent through a canonical
-`os.OpenRoot` grant, refuses a symlink, and compares the digest, so a row's claim
-about its evidence is checked rather than trusted. A missing or malformed machine identity refuses new run creation.
-
-Guardian lifecycle messages use a dedicated inherited pipe. Child stdout and
-stderr remain untrusted evidence: they cannot inject lifecycle records or split
-an output line with guardian metadata. The lifecycle descriptor is not inherited
-by the child. Shutdown drains all three channels before closing the journal.
-
-### Joined view
-
-There is no joined historical query in this build. The snapshot reader and the
-`registry-snapshot` / `registry-query` commands were removed with the shared
-module they were built on: they read a format nobody writes any more, and a
-command with no producer is a maintenance surface with no user.
-
-The raw journal is read directly from the run directory. There is no registry-v2
-shard to walk and no capture row to decode. Assembling a join across producers is
-the consumer's job, because only the consumer knows what each producer's records
-mean.
-
-### Coordinator lifecycle registry
-
-The coordinator library's trusted startup `Options.RegistryFactory` provisions a
-per-invocation journal writer. Each request gets its own journal, review ID and
-initial segment. Task/MCP arguments cannot replace the factory. Backend launchers
-must explicitly configure it; an unconfigured library invocation retains its
-previous behavior.
-
-Actual execution publishes the review and segment before invoking the adapter.
-The coordinator derives the source/evidence digests, requested commit/base facts,
-working directory and instruction binding; deployment owner/reviewer/runtime facts
-come from the trusted factory. A completed result is copied to an exclusive,
-fsynced `registry-validated-result.json` before terminal records reference it.
-A journal commit failure preserves those tamper-evident bytes, returns an
-incomplete result and withholds a completed delivery. This does not constitute
-GitHub posting.
-
-Registry-backed execution requires a fixed instruction instance. An unbound
-library call records unknown instruction/configuration bindings and refuses before
-execution. Trusted startup still supplies deployment configuration identity; caller
-scope is separately hashed into the evidence binding and cannot change the startup
-manifest. PR reviews require resolved head/base bindings before execution; supplied
-patches must use the existing `patchBaseSha` binding path. Missing bindings produce
-an incomplete review without a segment, not a late completion failure.
-
-Source and evidence hashes are checked again before completion. Changed or missing
-inputs refuse the verdict and publish an incomplete terminal when the journal is
-healthy. This is a before/after integrity check, not a filesystem immutability
-guarantee. Local result-copy failures likewise attempt an incomplete terminal;
-an uncertain journal commit remains visible for later recovery. Registry decisions map `request_changes` to
-`request-changes`, and `informational`/`unsure` to non-approving `comment`.
-
-
-Preparation errors after artifact allocation publish an incomplete review without
-inventing a segment or changing unknown bindings into known facts. Authorization
-and repository-access refusals before artifact allocation retain their existing
-refusal channel. Checkpoint recovery and production launcher adoption are separate
-work; these hooks alone do not make an old run resumable.
-
-The focused real-mount integration test is `make test-integration`, which
-requires `SASSABY`, `BLESBOK` and `OPENCODE` and runs against a disposable Sassaby
-mount. The join across two coordinator invocations is the consuming engine's
-test, not this module's; it does not claim native model-review acceptance.
-
-Coordinator registry references retain the shared opaque host identity. Raw run
-directories keep the existing local hostname/date/run layout; reference identity
-is never used as a directory-name replacement.
 
 ## License
 
