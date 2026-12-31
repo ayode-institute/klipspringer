@@ -7,6 +7,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -102,6 +103,11 @@ func roleMCPAllowlist(cfg map[string]any, role string) ([]mcpAllowlist, error) {
 	if !ok {
 		return nil, fmt.Errorf("role %q mcp must be an array of {server, allowedTools} entries", role)
 	}
+	return parseMCPAllowlistEntries(items, role)
+}
+
+// parseMCPAllowlistEntries validates one role's object-form mcp entries.
+func parseMCPAllowlistEntries(items []any, role string) ([]mcpAllowlist, error) {
 	seen := map[string]bool{}
 	entries := make([]mcpAllowlist, 0, len(items))
 	for _, item := range items {
@@ -151,6 +157,40 @@ func roleMCPAllowlist(cfg map[string]any, role string) ([]mcpAllowlist, error) {
 	return entries, nil
 }
 
+// parseMCPAllowlistDocument reads the minimal per-step allowlist document
+// Hartebeest writes from the frozen authored configuration:
+//
+//	{"version":1,"role":"<role>","allow":[{"server":"...","allowedTools":[...]}]}
+//
+// The role must match the selected agent and the document must carry exactly
+// those three fields.
+func parseMCPAllowlistDocument(value any, role string) ([]mcpAllowlist, error) {
+	document, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("mcp allowlist document must be an object")
+	}
+	if len(document) != 3 {
+		return nil, fmt.Errorf("mcp allowlist document must have exactly version, role and allow")
+	}
+	for _, key := range []string{"version", "role", "allow"} {
+		if _, exists := document[key]; !exists {
+			return nil, fmt.Errorf("mcp allowlist document is missing %q", key)
+		}
+	}
+	if document["version"] != json.Number("1") {
+		return nil, fmt.Errorf("mcp allowlist version must be 1")
+	}
+	documentRole, ok := document["role"].(string)
+	if !ok || documentRole == "" || documentRole != role {
+		return nil, fmt.Errorf("mcp allowlist role %q does not match selected role %q", documentRole, role)
+	}
+	items, ok := document["allow"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("mcp allowlist allow must be an array")
+	}
+	return parseMCPAllowlistEntries(items, role)
+}
+
 // openCodeCoreAction is the action name OpenCode 2.7.0's core MCP tool plugin
 // asserts for a server tool. Its namespace sanitizer replaces characters
 // outside [A-Za-z0-9_-] with underscore; configured names with hyphens keep
@@ -185,10 +225,27 @@ func buildRolePermissions(cfg map[string]any, role string, base []permissionRule
 	if err != nil {
 		return nil, err
 	}
+	return buildRolePermissionsFromAllowlist(entries, base, declaredServers)
+}
+
+// buildRolePermissionsFromAllowlist merges base rules with the supplied MCP
+// allowlist intersected with the servers this step actually starts. An entry
+// for an undeclared server grants nothing: the server is not supplied to the
+// runtime, and a broad MCP deny still closes the path.
+func buildRolePermissionsFromAllowlist(entries []mcpAllowlist, base []permissionRule, declaredServers []string) ([]permissionRule, error) {
+	declared := map[string]bool{}
+	for _, server := range declaredServers {
+		if server != "" && validMCPServer.MatchString(server) {
+			declared[server] = true
+		}
+	}
 	rules := append([]permissionRule(nil), base...)
 	rules = append(rules, permissionRule{Action: "mcp__*", Resource: "*", Effect: "deny"})
 	allowedServers := map[string]bool{}
 	for _, entry := range entries {
+		if !declared[entry.Server] {
+			continue
+		}
 		allowedServers[entry.Server] = true
 		rules = append(rules,
 			permissionRule{Action: "mcp__" + entry.Server + "__*", Resource: "*", Effect: "deny"},
@@ -233,6 +290,53 @@ func buildRolePermissions(cfg map[string]any, role string, base []permissionRule
 		permissionRule{Action: "opencode_read_mcp_resource", Resource: "*", Effect: "deny"},
 	)
 	return rules, nil
+}
+
+// suppliedMCPTools returns the role's allowed tools restricted to the MCP
+// servers this step actually supplies, sorted for a stable runtime inventory.
+func suppliedMCPTools(entries []mcpAllowlist, declaredServers []string) []mcpAllowlist {
+	declared := map[string]bool{}
+	for _, server := range declaredServers {
+		if server != "" && validMCPServer.MatchString(server) {
+			declared[server] = true
+		}
+	}
+	supplied := make([]mcpAllowlist, 0, len(entries))
+	for _, entry := range entries {
+		if !declared[entry.Server] {
+			continue
+		}
+		tools := append([]string(nil), entry.AllowedTools...)
+		sort.Strings(tools)
+		supplied = append(supplied, mcpAllowlist{Server: entry.Server, AllowedTools: tools})
+	}
+	sort.Slice(supplied, func(left, right int) bool { return supplied[left].Server < supplied[right].Server })
+	return supplied
+}
+
+// suppliedMCPToolsText is the generated runtime inventory injected into the
+// agent's system context. It names only tools this step supplies and forbids
+// discovering or calling the MCP endpoint outside the runtime tool interface.
+func suppliedMCPToolsText(entries []mcpAllowlist, declaredServers []string) string {
+	supplied := suppliedMCPTools(entries, declaredServers)
+	var builder strings.Builder
+	builder.WriteString("## Supplied MCP tools\n\n")
+	if len(supplied) == 0 {
+		builder.WriteString("No MCP tools are supplied to this step. If your task requires an MCP tool, record the blocker in your evidence and stop; do not call an MCP HTTP endpoint directly or read server source to reproduce its protocol.")
+		return builder.String()
+	}
+	builder.WriteString("The runtime supplies these MCP tools to this step through the tool interface:\n")
+	for _, entry := range supplied {
+		if len(entry.AllowedTools) == 1 && entry.AllowedTools[0] == "*" {
+			fmt.Fprintf(&builder, "- %s: all tools\n", entry.Server)
+			continue
+		}
+		for _, tool := range entry.AllowedTools {
+			fmt.Fprintf(&builder, "- %s.%s (runtime name mcp__%s__%s or %s_%s)\n", entry.Server, tool, entry.Server, tool, entry.Server, tool)
+		}
+	}
+	builder.WriteString("\nCall these tools through the runtime tool interface. Do not use curl, shell HTTP/JSON-RPC calls, or server source inspection to reproduce their protocol. If a tool your task requires is not listed here, record that blocker in your evidence and stop.")
+	return builder.String()
 }
 
 // declaredMCPServers returns the configured MCP server names from the private

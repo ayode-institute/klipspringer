@@ -7,10 +7,15 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/ayode-institute/klipspringer/internal/cli"
 	"github.com/ayode-institute/klipspringer/rawjson"
 )
 
@@ -297,5 +302,138 @@ func TestDeclaredMCPServers(t *testing.T) {
 	}
 	if got := declaredMCPServers(map[string]any{}); len(got) != 0 {
 		t.Fatalf("empty config declared servers: %v", got)
+	}
+}
+
+func decodeAllowlistDocument(t *testing.T, body string) any {
+	t.Helper()
+	value, err := rawjson.Decode([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestParseMCPAllowlistDocument(t *testing.T) {
+	value := decodeAllowlistDocument(t, `{"version":1,"role":"agent-builder","allow":[{"server":"ops-console","allowedTools":["build_stacks"]},{"server":"puku","allowedTools":["*"]}]}`)
+	entries, err := parseMCPAllowlistDocument(value, "agent-builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Server != "ops-console" || strings.Join(entries[0].AllowedTools, ",") != "build_stacks" ||
+		entries[1].Server != "puku" || strings.Join(entries[1].AllowedTools, ",") != "*" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	empty, err := parseMCPAllowlistDocument(decodeAllowlistDocument(t, `{"version":1,"role":"agent-builder","allow":[]}`), "agent-builder")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty allow = %+v, err=%v", empty, err)
+	}
+	for _, tt := range []struct {
+		name string
+		body string
+		role string
+	}{
+		{"not an object", `[]`, "agent-builder"},
+		{"wrong version", `{"version":2,"role":"agent-builder","allow":[]}`, "agent-builder"},
+		{"role mismatch", `{"version":1,"role":"agent-builder","allow":[]}`, "agent-delivery"},
+		{"missing field", `{"version":1,"role":"agent-builder"}`, "agent-builder"},
+		{"extra field", `{"version":1,"role":"agent-builder","allow":[],"extra":true}`, "agent-builder"},
+		{"allow not array", `{"version":1,"role":"agent-builder","allow":{}}`, "agent-builder"},
+		{"duplicate server", `{"version":1,"role":"agent-builder","allow":[{"server":"puku","allowedTools":["*"]},{"server":"puku","allowedTools":["search"]}]}`, "agent-builder"},
+		{"malformed entry", `{"version":1,"role":"agent-builder","allow":[{"server":"bad server","allowedTools":["*"]}]}`, "agent-builder"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := parseMCPAllowlistDocument(decodeAllowlistDocument(t, tt.body), tt.role); err == nil {
+				t.Fatal("malformed allowlist document was accepted")
+			}
+		})
+	}
+}
+
+func TestRunMCPAllowlistDocumentIsAuthoritative(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp.allowlist.json")
+	body, err := json.Marshal(map[string]any{
+		"version": 1, "role": "agent-builder",
+		"allow": []any{
+			map[string]any{"server": "ops-console", "allowedTools": []string{"build_stacks"}},
+			map[string]any{"server": "puku", "allowedTools": []string{"*"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projection := testRoleConfig(t, `{"agents":{"agent-builder":{"selection":"price","choices":[]}}}`)
+	entries, err := runMCPAllowlist(context.Background(), cli.Args{"mcp_allowlist": path}, projection, "agent-builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Server != "ops-console" || entries[1].Server != "puku" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	// Only the declared ops-console server is supplied; the undeclared puku
+	// allowlist grants nothing.
+	rules, err := buildRolePermissionsFromAllowlist(entries, openCodeDefaultPermissions(), []string{"ops-console"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evalPermission(rules, "mcp__ops-console__build_stacks", "*"); got != "allow" {
+		t.Fatalf("build_stacks effect = %s, want allow", got)
+	}
+	if got := evalPermission(rules, "ops-console_build_stacks", "*"); got != "allow" {
+		t.Fatalf("core build_stacks effect = %s, want allow", got)
+	}
+	if got := evalPermission(rules, "mcp__ops-console__deploy_stacks", "*"); got != "deny" {
+		t.Fatalf("deploy_stacks effect = %s, want deny", got)
+	}
+	if got := evalPermission(rules, "mcp__puku__search", "*"); got != "deny" {
+		t.Fatalf("undeclared puku effect = %s, want deny", got)
+	}
+	supplied := suppliedMCPTools(entries, []string{"ops-console"})
+	if len(supplied) != 1 || supplied[0].Server != "ops-console" || strings.Join(supplied[0].AllowedTools, ",") != "build_stacks" {
+		t.Fatalf("supplied tools = %+v", supplied)
+	}
+	text := suppliedMCPToolsText(entries, []string{"ops-console"})
+	for _, want := range []string{"## Supplied MCP tools", "ops-console.build_stacks", "mcp__ops-console__build_stacks", "ops-console_build_stacks", "Do not use curl"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("inventory lacks %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "puku") {
+		t.Fatalf("inventory names an undeclared server: %s", text)
+	}
+	if none := suppliedMCPToolsText(entries, nil); !strings.Contains(none, "No MCP tools are supplied to this step") {
+		t.Fatalf("empty inventory = %s", none)
+	}
+}
+
+func TestRunMCPAllowlistFallbackAndRefusals(t *testing.T) {
+	projection := testRoleConfig(t, `{"agents":{"agent-builder":{"selection":"price","choices":[]}}}`)
+	entries, err := runMCPAllowlist(context.Background(), cli.Args{}, projection, "agent-builder")
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("projection fallback = %+v err=%v, want no allowed tools", entries, err)
+	}
+	legacy := testRoleConfig(t, `{"agents":{"agent-builder":{"mcp":[{"server":"ops-console","allowedTools":["build_stacks"]}]}}}`)
+	entries, err = runMCPAllowlist(context.Background(), cli.Args{}, legacy, "agent-builder")
+	if err != nil || len(entries) != 1 || entries[0].Server != "ops-console" {
+		t.Fatalf("legacy fallback = %+v err=%v", entries, err)
+	}
+	dir := t.TempDir()
+	mismatch := filepath.Join(dir, "mismatch.json")
+	if err := os.WriteFile(mismatch, []byte(`{"version":1,"role":"other","allow":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMCPAllowlist(context.Background(), cli.Args{"mcp_allowlist": mismatch}, projection, "agent-builder"); err == nil {
+		t.Fatal("role-mismatched allowlist was accepted")
+	}
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMCPAllowlist(context.Background(), cli.Args{"mcp_allowlist": bad}, projection, "agent-builder"); err == nil {
+		t.Fatal("malformed allowlist file was accepted")
 	}
 }

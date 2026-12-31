@@ -66,6 +66,9 @@ func TestRecordedPythonParserBehavior(t *testing.T) {
 			// The worktree MCP declaration is a new launch option; the baseline
 			// records the parser it captured.
 			delete(result, "mcp_worktree")
+			// The per-step MCP allowlist document is a new launch option; the
+			// baseline records the parser it captured.
+			delete(result, "mcp_allowlist")
 			// New explicit review binding is tested separately; retain the
 			// historical parser fixture's unchanged field-by-field assertion.
 			if result.String("review_id") != "" || result.String("review_segment_id") != "" {
@@ -99,6 +102,14 @@ func TestParserExplicitReviewBinding(t *testing.T) {
 	args := []string{"run", "--config=c", "--instructions=i", "--state-root=s", "--sassaby-root=m", "--review-id=review-1", "--review-segment-id=segment-2"}
 	parsed, err := Parse(args, "/cwd")
 	if err != nil || parsed.String("review_id") != "review-1" || parsed.String("review_segment_id") != "segment-2" {
+		t.Fatal(parsed, err)
+	}
+}
+
+func TestParserMCPAllowlist(t *testing.T) {
+	args := []string{"run", "--config=c", "--instructions=i", "--state-root=s", "--sassaby-root=m", "--mcp-allowlist=/tmp/mcp.allowlist.json"}
+	parsed, err := Parse(args, "/cwd")
+	if err != nil || parsed.String("mcp_allowlist") != "/tmp/mcp.allowlist.json" {
 		t.Fatal(parsed, err)
 	}
 }

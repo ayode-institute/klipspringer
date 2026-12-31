@@ -71,6 +71,9 @@
           "default": "",
           "type": "string"
         },
+        "mcp-allowlist": {
+          "type": "string"
+        },
         "mcp-config": {
           "type": "string"
         },
