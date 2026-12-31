@@ -437,3 +437,51 @@ func TestRunMCPAllowlistFallbackAndRefusals(t *testing.T) {
 		t.Fatal("malformed allowlist file was accepted")
 	}
 }
+
+func TestValidateDeclaredMCPAllowlistRefusesUnusableDeclarations(t *testing.T) {
+	entries := []mcpAllowlist{{Server: "ops-console", AllowedTools: []string{"build_stacks"}}}
+	if err := validateDeclaredMCPAllowlist(entries, nil, "allowlist.json"); err != nil {
+		t.Fatalf("no declared servers: %v", err)
+	}
+	if err := validateDeclaredMCPAllowlist(entries, []string{"ops-console"}, "allowlist.json"); err != nil {
+		t.Fatalf("covered declaration: %v", err)
+	}
+	if err := validateDeclaredMCPAllowlist(entries, []string{"ops-console", "puku"}, "/step/mcp.allowlist.json"); err == nil ||
+		!strings.Contains(err.Error(), "puku") || !strings.Contains(err.Error(), "/step/mcp.allowlist.json") {
+		t.Fatalf("missing puku allowance = %v, want refusal naming server and source", err)
+	}
+	if err := validateDeclaredMCPAllowlist([]mcpAllowlist{{Server: "ops-console"}}, []string{"ops-console"}, "effective role configuration"); err == nil ||
+		!strings.Contains(err.Error(), "ops-console") || !strings.Contains(err.Error(), "effective role configuration") {
+		t.Fatalf("empty tools allowance = %v, want refusal naming server and source", err)
+	}
+}
+
+func TestSuppliedMCPToolsEventRecordsOnlyDeliveredTools(t *testing.T) {
+	entries := []mcpAllowlist{
+		{Server: "ops-console", AllowedTools: []string{"build_stacks"}},
+		{Server: "puku", AllowedTools: []string{"*"}},
+	}
+	event := suppliedMCPToolsEvent("agent-builder", "/step/mcp.allowlist.json", entries, []string{"ops-console"})
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["version"] != float64(1) || decoded["role"] != "agent-builder" || decoded["source"] != "/step/mcp.allowlist.json" {
+		t.Fatalf("event header = %s", body)
+	}
+	servers, ok := decoded["servers"].([]any)
+	if !ok || len(servers) != 1 {
+		t.Fatalf("servers = %s", body)
+	}
+	entry, _ := servers[0].(map[string]any)
+	if entry["server"] != "ops-console" {
+		t.Fatalf("server entry = %s", body)
+	}
+	if strings.Contains(string(body), "puku") {
+		t.Fatalf("event records an undeclared server: %s", body)
+	}
+}
