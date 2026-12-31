@@ -228,6 +228,29 @@ func attributionHeaderValues(issue, entryPoint, workPath, run string) map[string
 	return headers
 }
 
+// runMCPAllowlist resolves the selected role's MCP allowlist. A supplied
+// --mcp-allowlist document is authoritative; without it Klipspringer retains
+// the legacy configuration lookup, which yields no tools for the mcp-free
+// projection Hartebeest passes today.
+func runMCPAllowlist(ctx context.Context, a cli.Args, cfg map[string]any, role string) ([]mcpAllowlist, error) {
+	if path := a.String("mcp_allowlist"); path != "" {
+		resolved, e := absolute(path)
+		if e != nil {
+			return nil, e
+		}
+		value, e := readJSON(ctx, resolved, 4<<20)
+		if e != nil {
+			return nil, fmt.Errorf("mcp allowlist: %w", e)
+		}
+		entries, e := parseMCPAllowlistDocument(value, role)
+		if e != nil {
+			return nil, e
+		}
+		return entries, nil
+	}
+	return roleMCPAllowlist(cfg, role)
+}
+
 func Run(ctx context.Context, a cli.Args) (result error) {
 	reviewID, reviewSegmentID, bindingError := reviewBinding(a)
 	if bindingError != nil {
@@ -908,11 +931,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil {
 		return e
 	}
-	permissions, e := buildRolePermissions(cfg, role, basePermissions, declaredMCPServers(config))
+	mcpEntries, e := runMCPAllowlist(ctx, a, cfg, role)
+	if e != nil {
+		return e
+	}
+	declaredServers := declaredMCPServers(config)
+	permissions, e := buildRolePermissionsFromAllowlist(mcpEntries, basePermissions, declaredServers)
 	if e != nil {
 		return e
 	}
 	agent["permissions"] = permissions
+	if len(declaredServers) > 0 || len(mcpEntries) > 0 {
+		system := append([]string(nil), texts...)
+		system = append(system, suppliedMCPToolsText(mcpEntries, declaredServers))
+		agent["system"] = strings.Join(system, "\n\n")
+	}
 	if e = Ready(filepath.Join(working, "config/opencode.json"), config); e != nil {
 		return e
 	}

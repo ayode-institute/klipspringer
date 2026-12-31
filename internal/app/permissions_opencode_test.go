@@ -80,7 +80,25 @@ func TestInstalledOpenCodeEnforcesGeneratedRolePermissions(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rules, err := buildRolePermissions(cfg, tt.role, openCodeDefaultPermissions(), declared)
+			allowEntries, err := roleMCPAllowlist(cfg, tt.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allow := make([]any, 0, len(allowEntries))
+			for _, entry := range allowEntries {
+				tools := make([]any, 0, len(entry.AllowedTools))
+				for _, tool := range entry.AllowedTools {
+					tools = append(tools, tool)
+				}
+				allow = append(allow, map[string]any{"server": entry.Server, "allowedTools": tools})
+			}
+			documentEntries, err := parseMCPAllowlistDocument(map[string]any{
+				"version": json.Number("1"), "role": tt.role, "allow": allow,
+			}, tt.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules, err := buildRolePermissionsFromAllowlist(documentEntries, openCodeDefaultPermissions(), declared)
 			if err != nil {
 				t.Fatal(err)
 			}

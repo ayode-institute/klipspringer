@@ -287,6 +287,7 @@ Additional options:
 | `--redact-env NAME,OTHER` | Additional known secret values to remove, including from instruction sources |
 | `--capture-root PATH` | Additional allowed local attachment roots; repeatable |
 | `--mcp-worktree PATH` | JSON MCP declaration (`{"servers":[{"name","path","build","args","ready"}]}`) whose servers are built from the worktree HEAD, started on loopback and stopped with the step |
+| `--mcp-allowlist PATH` | Per-step role MCP allowlist document (`{"version":1,"role":"<role>","allow":[{"server","allowedTools"}]}`) derived from the frozen authored configuration; authoritative over the configuration allowlist, intersected with the started servers |
 | `--mcp-config PATH` | External MCP configuration document (frozen input); replaces the declared `mcp` object for OpenCode |
 | `--prompt-file PATH` | Prompt submitted at startup after readiness |
 | `--duration SECONDS` | Active time limit after readiness/prompt submission (0 disables; paused time excluded) |
@@ -338,6 +339,20 @@ entries. `allowedTools` is either `["*"]` or a non-empty list of exact tool
 names; legacy string entries, duplicate servers or tools, empty lists, mixed
 wildcards and exact names, and unknown fields are refused before OpenCode
 starts. An absent role allowlist grants no MCP tool.
+
+`--mcp-allowlist PATH` supplies the per-step document Hartebeest derives from
+its frozen authored configuration. Its exact shape is
+`{"version":1,"role":"<role>","allow":[{"server":"<name>","allowedTools":[...]}]}`;
+the role must match the selected agent, and malformed documents, wrong
+versions or role mismatches are refused before OpenCode starts. When the flag is
+supplied it is authoritative over any allowlist in the effective configuration;
+an entry whose server is not declared and started for the step grants nothing.
+After resolving the allowlist and started servers, Klipspringer injects a
+generated **Supplied MCP tools** section into the agent system context listing
+the available tools and requiring them to be called through the runtime tool
+interface; if a required tool is not listed, the agent records the blocker
+rather than curling the MCP endpoint or reading server source to reproduce its
+protocol.
 
 Klipspringer owns the private OpenCode configuration and writes the selected
 role's ordered `agents.<role>.permissions`. Base rules come first: the explicit
