@@ -376,6 +376,10 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			result = errors.New(string(sanitizer.Bytes([]byte(result.Error()))))
 		}
 	}()
+	shellPolicyValue, e := loadShellPolicy(defaultShellLimitsPath())
+	if e != nil {
+		return e
+	}
 	run, e := runstore.Create(state, role, sanitizer)
 	if e != nil {
 		return e
@@ -492,6 +496,11 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	// with the id Hartebeest exported. SASSABY_* is refused in child entries for
 	// exactly this reason; the launcher's own value is the trusted one.
 	injectLeaseEnvironment(nativeEnv, os.Getenv)
+	// The operator shell policy is runtime-owned and stays after child
+	// environment application, so a step declaration cannot overwrite it.
+	if e = injectShellPolicyEnvironment(nativeEnv, shellPolicyValue); e != nil {
+		return e
+	}
 	if _, e = run.Store.Emit("runtime.environment", environmentRecord(childEntries, nativeEnv), "runtime.environment"); e != nil {
 		return e
 	}

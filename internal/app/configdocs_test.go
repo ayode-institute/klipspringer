@@ -28,7 +28,7 @@ func TestReadmeNamesEveryConfigurationFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	readme := string(raw)
-	for _, name := range []string{"run-config", "tmpdir-root", "child-environment"} {
+	for _, name := range []string{"run-config", "tmpdir-root", "child-environment", "server-limits.json"} {
 		if !strings.Contains(readme, name) {
 			t.Errorf("README does not name the configuration %q", name)
 		}

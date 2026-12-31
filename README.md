@@ -325,7 +325,21 @@ fixture generates its own loopback provider and synthetic credentials.
 
 ## Configuration files
 
-Klipspringer has no general user-level configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads the standardized operator identity file `$XDG_CONFIG_HOME/klipspringer/identity.json` (default `~/.config/klipspringer/identity.json`) when present, whose `github` object supplies the fleet's `IDENTITY_*` variables. The old `<storage-root>/.config/identity.json` path remains a deprecated fallback and emits a warning when used; the standardized path wins when both exist. The explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
+Klipspringer has no general user-level launch configuration file. One launch is configured by the `--run-config` envelope (or the equivalent flags), and the role's environment declaration travels in the packet. A run also reads the standardized operator identity file `$XDG_CONFIG_HOME/klipspringer/identity.json` (default `~/.config/klipspringer/identity.json`) when present, whose `github` object supplies the fleet's `IDENTITY_*` variables. The old `<storage-root>/.config/identity.json` path remains a deprecated fallback and emits a warning when used; the standardized path wins when both exist. The explicit `--permissions`, `--mcp-config`/`--mcp-worktree` and (for `capture`) `--reader-config` inputs are read once at startup.
+
+It also reads the optional operator limits file `$HOME/.config/server-limits.json` when present. The full shared operator document may also carry `host`, `step`, `goCheck` and `concurrency` sections owned by other components; Klipspringer reads and validates its `shell` section, while unknown top-level fields are still refused:
+
+```json
+{
+  "version": 1,
+  "shell": {
+    "blockedPrograms": ["toolchain-cli"],
+    "message": "Direct toolchain commands are blocked; use the sanctioned alternative."
+  }
+}
+```
+
+`blockedPrograms` names simple non-empty programs without path separators or whitespace; duplicates are refused. An absent file means no blocked programs. A present malformed file (invalid JSON, unknown fields, trailing content, an unsupported version or an invalid name) refuses the launch before any child starts. The launcher injects the resolved policy as runtime-owned `KLIP_SHELL_POLICY` into OpenCode's environment after applying `child-environment`, so a step declaration cannot overwrite it; `KLIP_SERVER_LIMITS_PATH` overrides the limits-file path for the launcher only (for example in tests). `shell.message` is the refusal shown when a direct shell command invokes a blocked program; an empty message uses a generic refusal.
 
 The envelope is closed and versioned:
 
@@ -342,7 +356,7 @@ Options that shape the child environment and its paths:
 | `tmpdir-root` | the filesystem the per-run scratch is created on (default `/dev/shm`) |
 | `child-environment` | repeated `NAME=mode:value` entries |
 
-`child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), specific loader hooks (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASH_ENV`, `ENV`, …) and credential names are refused by name.
+`child-environment` modes are `replace`, `prepend`, `append`, `unset` and `pass`. Values may use `{{home}}`, `{{projectDirectory}}` and `{{scratchDirectory}}`; any other token is refused. Runtime-owned names (`OPENCODE_*`, `KLIPSPRINGER_*`, `KLIP_*`, `BLESBOK_*`, `SASSABY_*`), authority markers (`CMA_*`), specific loader hooks (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASH_ENV`, `ENV`, …) and credential names are refused by name.
 
 ## The question tool
 
@@ -390,6 +404,19 @@ The capture plugin therefore treats a workspace source read as safe: a `read`
 of a non-protected file inside the route checkout is changed from `ask` to
 `allow` by the `permission.evaluate` hook. Protected paths (`.env`, `.env.*`,
 `.git`, credentials, keys and similar material) are never auto-allowed.
+
+When the optional `~/.config/server-limits.json` shell policy declares blocked
+programs, the same `permission.evaluate` hook denies a `shell` action whose
+resource command directly invokes one of them before execution, naming the
+configured alternative in `shell.message` (or a generic refusal when it is
+empty). Leading variable assignments, common wrapper commands (`env`, `command`,
+`exec`, `nohup`, `nice`, `ionice`, `timeout`, `xargs`), `sh`/`bash`/`zsh`/`dash`
+`-c` strings, `eval` command strings and statically extractable `$()` and
+backtick substitutions are inspected. A blocked name that is merely an argument,
+search pattern or quoted text (`rg 'go build' docs`, `echo "go test"`, `grep
+govulncheck file`) is not denied. `shell.create.before` refuses the same commands
+as a backstop. Denied evaluations are still emitted as `permission.evaluate`
+telemetry.
 
 An arbiter is stricter: every non-read action is denied, a read is allowed only
 inside the workspace or the explicit `KLIP_ARBITER_READ_PATHS` trees, and
