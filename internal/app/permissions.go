@@ -26,8 +26,8 @@ type permissionRule struct {
 // mcpAllowlist is one role MCP allowance: the named server and the exact tools
 // the role may call. An empty allowlist denies every tool on that server.
 type mcpAllowlist struct {
-	Server       string
-	AllowedTools []string
+	Server       string   `json:"server"`
+	AllowedTools []string `json:"allowedTools"`
 }
 
 var (
@@ -290,6 +290,43 @@ func buildRolePermissionsFromAllowlist(entries []mcpAllowlist, base []permission
 		permissionRule{Action: "opencode_read_mcp_resource", Resource: "*", Effect: "deny"},
 	)
 	return rules, nil
+}
+
+// validateDeclaredMCPAllowlist refuses a step whose declared MCP servers do not
+// each have a usable allowance in the supplied per-step allowlist. A server
+// that launches with every tool denied is indistinguishable to the agent from
+// no server at all, and invites it to curl the endpoint or read server source;
+// stop the step before OpenCode starts instead.
+func validateDeclaredMCPAllowlist(entries []mcpAllowlist, declaredServers []string, source string) error {
+	allowed := make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		if entry.Server == "" {
+			continue
+		}
+		allowed[entry.Server] = entry.AllowedTools
+	}
+	for _, server := range declaredServers {
+		if !validMCPServer.MatchString(server) {
+			return fmt.Errorf("declared MCP server %q is not a valid server name (allowlist source: %s)", server, source)
+		}
+		tools, ok := allowed[server]
+		if !ok || len(tools) == 0 {
+			return fmt.Errorf("declared MCP server %q has no allowed tools in %s; refusing to launch a step with unusable MCP tools", server, source)
+		}
+	}
+	return nil
+}
+
+// suppliedMCPToolsEvent is the journal payload recording the per-step supplied
+// MCP tool inventory. It carries only servers the step declares and tools the
+// role allowlist actually grants.
+func suppliedMCPToolsEvent(role, source string, entries []mcpAllowlist, declaredServers []string) map[string]any {
+	return map[string]any{
+		"version": 1,
+		"role":    role,
+		"source":  source,
+		"servers": suppliedMCPTools(entries, declaredServers),
+	}
 }
 
 // suppliedMCPTools returns the role's allowed tools restricted to the MCP

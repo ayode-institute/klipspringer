@@ -347,6 +347,11 @@ the role must match the selected agent, and malformed documents, wrong
 versions or role mismatches are refused before OpenCode starts. When the flag is
 supplied it is authoritative over any allowlist in the effective configuration;
 an entry whose server is not declared and started for the step grants nothing.
+If a step declares a server that has no usable entry in the allowlist it is
+refused before OpenCode starts, even if the server was started; an unusable MCP
+declaration cannot silently degrade into an all-denied tool set. The resolved
+per-step inventory is also emitted as the `mcp.tools` journal event carrying the
+role, allowlist source and only the servers/tools actually supplied.
 After resolving the allowlist and started servers, Klipspringer injects a
 generated **Supplied MCP tools** section into the agent system context listing
 the available tools and requiring them to be called through the runtime tool

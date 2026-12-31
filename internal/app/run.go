@@ -936,6 +936,13 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		return e
 	}
 	declaredServers := declaredMCPServers(config)
+	allowlistSource := "effective role configuration"
+	if path := a.String("mcp_allowlist"); path != "" {
+		allowlistSource = path
+	}
+	if e = validateDeclaredMCPAllowlist(mcpEntries, declaredServers, allowlistSource); e != nil {
+		return e
+	}
 	permissions, e := buildRolePermissionsFromAllowlist(mcpEntries, basePermissions, declaredServers)
 	if e != nil {
 		return e
@@ -945,6 +952,9 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 		system := append([]string(nil), texts...)
 		system = append(system, suppliedMCPToolsText(mcpEntries, declaredServers))
 		agent["system"] = strings.Join(system, "\n\n")
+	}
+	if _, e = run.Store.Emit("mcp.tools", suppliedMCPToolsEvent(role, allowlistSource, mcpEntries, declaredServers), "mcp.tools"); e != nil {
+		return e
 	}
 	if e = Ready(filepath.Join(working, "config/opencode.json"), config); e != nil {
 		return e
