@@ -38,8 +38,9 @@ var refusedChildEnvironment = map[string]bool{
 }
 
 // refusedChildEnvironmentPrefix refuses whole families: runtime internals,
-// provider gateway state, and the tool-role authority markers.
-var refusedChildEnvironmentPrefix = []string{"OPENCODE_", "KLIPSPRINGER_", "BLESBOK_", "SASSABY_", "CMA_"}
+// provider gateway state, runtime-owned KLIP_* plugin configuration and the
+// tool-role authority markers.
+var refusedChildEnvironmentPrefix = []string{"OPENCODE_", "KLIPSPRINGER_", "KLIP_", "BLESBOK_", "SASSABY_", "CMA_"}
 
 // childEnvironmentEntry is one parsed `NAME=mode:value` declaration.
 type childEnvironmentEntry struct {

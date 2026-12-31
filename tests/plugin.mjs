@@ -628,3 +628,187 @@ async function runPauseGateCase() {
   console.log('PASS pause gate holds model, tool and shell boundaries until resume');
 }
 await runPauseGateCase();
+
+// The operator's optional server-limits shell policy is resolved by the launcher
+// and injected as runtime-owned JSON. Direct invocations of blocked programs are
+// denied before execution, while arguments, quoted mentions and search patterns
+// stay allowed; telemetry still records the denied permission evaluation.
+{
+  const savedFetch = globalThis.fetch;
+  const savedPolicy = process.env.KLIP_SHELL_POLICY;
+  const events = [];
+  globalThis.fetch = async (_url, options) => {
+    events.push(JSON.parse(options.body));
+    return {status: 202};
+  };
+  const makeContext = hooks => ({
+    location: {directory: '/fixture'},
+    session: {hook: async (name, callback) => { hooks['session.' + name] = callback; }},
+    tool: {
+      hook: async (name, callback) => { hooks['tool.' + name] = callback; },
+      transform: async callback => callback({list: () => [], update() {}, remove() {}, add() {}}),
+    },
+    shell: {hook: async (name, callback) => { hooks['shell.' + name] = callback; }},
+    permission: {
+      hook: async (name, callback) => { hooks['permission.' + name] = callback; },
+      reply: async () => {},
+    },
+    aisdk: {hook: async () => {}},
+    agent: {transform: async callback => callback({list: () => [], update() {}})},
+    provider: {transform: async callback => callback({list: () => [], remove() {}})},
+  });
+  try {
+    const policy = {
+      version: 1,
+      blockedPrograms: ['go', 'govulncheck'],
+      message: 'Direct Go toolchain commands are blocked; use ops-console MCP run_go_check so checks share the build:global build slot.',
+    };
+    process.env.KLIP_SHELL_POLICY = JSON.stringify(policy);
+    const hooks = {};
+    const cleanup = await plugin.setup(makeContext(hooks));
+    const evaluate = hooks['permission.evaluate'];
+    const createShell = hooks['shell.create.before'];
+    const denyCases = [
+      'go build ./...',
+      'go test ./...',
+      'go version',
+      '/usr/local/go/bin/go build',
+      './go.exe test',
+      'govulncheck ./...',
+      'FOO=bar go build',
+      'FOO="a b" go build',
+      'env FOO=bar go build',
+      'env -i go test',
+      'env -u PATH go build',
+      'env -i FOO=bar go build',
+      'env -- go build',
+      'command go build',
+      'command -p go build',
+      'exec go build',
+      'exec -a coder go build',
+      'nohup go build',
+      'nice -n 10 go build',
+      'nice -10 go build',
+      'nice --adjustment=5 go build',
+      'ionice -c 3 go build',
+      'ionice -c3 -n7 go build',
+      'timeout 30s go build',
+      'timeout -s KILL 30s go build',
+      'timeout --preserve-status 1m go build',
+      'xargs -n 1 go build',
+      'xargs -I{} go build {}',
+      'xargs --arg-file=list -- go test',
+      'echo hi | go build',
+      'echo hi; go build',
+      'true && go test ./...',
+      'false || go build',
+      'echo a\ngo build',
+      'go build &',
+      '2>/dev/null go build',
+      'go build 2>&1 | tee log',
+      'echo $(go build ./...)',
+      'out=$(go version)',
+      'echo "$(go list ./...)"',
+      'echo `go test ./...`',
+      'echo "`go build`"',
+      'echo hi | sh -c "go build"',
+      "sh -c 'go build'",
+      'bash -lc "go test ./..."',
+      'zsh -c "env go build"',
+      'dash -c "go version"',
+      "eval 'go build'",
+      'eval go build',
+      "env nice -n 5 timeout 10s sh -c 'go build'",
+    ];
+    for (const command of denyCases) {
+      const input = {sessionID: 'ses_policy', action: 'shell', resources: [command], effect: 'ask'};
+      await evaluate(input);
+      assert.equal(input.effect, 'deny', 'must deny: ' + command);
+      assert.equal(input.message, policy.message, 'configured alternative for: ' + command);
+      assert.ok(events.some(event => event.kind === 'permission.evaluate' && event.data.effect === 'deny' &&
+        Array.isArray(event.data.resources) && event.data.resources[0] === command),
+        'denied permission telemetry for: ' + command);
+    }
+    const allowCases = [
+      "rg 'go build' docs",
+      'rg "go build" docs',
+      'echo "go test"',
+      'git commit -m "fix go build"',
+      'grep -n govulncheck file',
+      'cat go.mod',
+      'echo go build',
+      'command -v go',
+      'command -V go',
+      'command -pv go',
+      'command -p -v go',
+      'nice -n 10 cat go.mod',
+      'timeout 5s rg go build docs',
+      'xargs -n 1 echo go build',
+      'ionice -c 3 echo go build',
+      'env -i echo go build',
+      'sh -c "echo go build"',
+      "bash -c \"printf 'go build'\"",
+      'eval "echo go build"',
+      "echo '$(go build)'",
+      'echo "\\$(go build)"',
+      'echo $(echo go build)',
+      'echo "$(echo go build)"',
+      'echo hi && echo go build',
+      '2>/dev/null echo go build',
+      'cat <<< "go build"',
+      'ls /usr/local/go/bin/go',
+      'go-land build',
+      'GO version',
+    ];
+    for (const command of allowCases) {
+      const input = {sessionID: 'ses_policy', action: 'shell', resources: [command], effect: 'ask'};
+      await evaluate(input);
+      assert.equal(input.effect, 'ask', 'must allow: ' + command);
+    }
+    const initiallyAllowed = {sessionID: 'ses_policy', action: 'shell', resources: ['go test ./...'], effect: 'allow'};
+    await evaluate(initiallyAllowed);
+    assert.equal(initiallyAllowed.effect, 'deny', 'policy deny overrides an allow rule');
+    await assert.rejects(() => createShell({command: 'go build ./...', cwd: '/fixture', env: {}}),
+      error => error.message === policy.message);
+    await createShell({command: 'echo "go test"', cwd: '/fixture', env: {}});
+    await cleanup();
+
+    // An empty configured message falls back to a generic actionable refusal.
+    process.env.KLIP_SHELL_POLICY = JSON.stringify({version: 1, blockedPrograms: ['go'], message: ''});
+    const fallbackHooks = {};
+    const fallbackCleanup = await plugin.setup(makeContext(fallbackHooks));
+    const fallback = {sessionID: 'ses_policy', action: 'shell', resources: ['go build'], effect: 'ask'};
+    await fallbackHooks['permission.evaluate'](fallback);
+    assert.equal(fallback.effect, 'deny');
+    assert.match(fallback.message, /blocked shell program "go"/i);
+    assert.match(fallback.message, /sanctioned alternative/i);
+    await fallbackCleanup();
+
+    // No policy env means no blocked programs.
+    delete process.env.KLIP_SHELL_POLICY;
+    const emptyHooks = {};
+    const emptyCleanup = await plugin.setup(makeContext(emptyHooks));
+    const unblocked = {sessionID: 'ses_policy', action: 'shell', resources: ['go build'], effect: 'ask'};
+    await emptyHooks['permission.evaluate'](unblocked);
+    assert.equal(unblocked.effect, 'ask');
+    await emptyHooks['shell.create.before']({command: 'go build', cwd: '/fixture', env: {}});
+    await emptyCleanup();
+
+    // A malformed runtime-injected policy refuses setup rather than weakening it.
+    for (const malformed of [
+      '{',
+      JSON.stringify({version: 2, blockedPrograms: ['go']}),
+      JSON.stringify({version: 1, blockedPrograms: 'go'}),
+      JSON.stringify({version: 1, blockedPrograms: ['/usr/bin/go']}),
+      JSON.stringify({version: 1, message: 42}),
+    ]) {
+      process.env.KLIP_SHELL_POLICY = malformed;
+      await assert.rejects(() => plugin.setup(makeContext({})), /KLIP_SHELL_POLICY/);
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedPolicy === undefined) delete process.env.KLIP_SHELL_POLICY;
+    else process.env.KLIP_SHELL_POLICY = savedPolicy;
+  }
+  console.log('PASS shell policy parsing and command matcher deny direct blocked programs and allow mere mentions');
+}

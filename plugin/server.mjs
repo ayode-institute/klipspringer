@@ -67,6 +67,721 @@ function postUnixJson(socketPath, path, token, payload, timeoutMs) {
 }
 
 
+// Shell-command deny policy for the plugin's permission/shell hooks. The
+// launcher resolves the operator's optional server-limits file and injects the
+// policy after child-environment application, so this is runtime-owned input.
+function shellPolicyFromEnvironment() {
+  const raw = process.env.KLIP_SHELL_POLICY;
+  if (raw === undefined || raw === '') return {blockedPrograms: [], message: ''};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid KLIP_SHELL_POLICY JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid KLIP_SHELL_POLICY shape');
+  }
+  if (parsed.version !== undefined && parsed.version !== 1) {
+    throw new Error('Unsupported KLIP_SHELL_POLICY version');
+  }
+  const section = parsed.shell && typeof parsed.shell === 'object' && !Array.isArray(parsed.shell)
+    ? parsed.shell : parsed;
+  const blockedPrograms = section.blockedPrograms === undefined ? [] : section.blockedPrograms;
+  if (!Array.isArray(blockedPrograms)) throw new Error('Invalid KLIP_SHELL_POLICY blockedPrograms');
+  for (const name of blockedPrograms) {
+    if (typeof name !== 'string' || !name || /[\s/\\]/.test(name)) {
+      throw new Error('Invalid KLIP_SHELL_POLICY blocked program name');
+    }
+  }
+  const message = section.message === undefined ? '' : section.message;
+  if (typeof message !== 'string') throw new Error('Invalid KLIP_SHELL_POLICY message');
+  return {blockedPrograms: blockedPrograms.slice(), message};
+}
+
+function isShellAssignment(word) {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+}
+
+function normalizedProgram(word) {
+  const base = String(word).split(/[\\/]/).pop() || '';
+  return base.toLowerCase().endsWith('.exe') ? base.slice(0, -4) : base;
+}
+
+function findBacktickEnd(command, start) {
+  let i = start + 1;
+  while (i < command.length) {
+    if (command[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (command[i] === '`') return i;
+    i++;
+  }
+  return -1;
+}
+
+function findDollarParenEnd(command, start) {
+  let i = start + 2;
+  let depth = 1;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < command.length && command[j] !== "'") j++;
+      if (j >= command.length) return -1;
+      i = j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < command.length) {
+        const inner = command[i];
+        if (inner === '\\') {
+          i += 2;
+          continue;
+        }
+        if (inner === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(command, i);
+      if (end < 0) return -1;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function scanDoubleQuoteSubstitutions(command, start, out) {
+  let i = start + 1;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') return i + 1;
+    if (ch === '$' && command[i + 1] === '(') {
+      const end = findDollarParenEnd(command, i);
+      if (end >= 0) {
+        out.push(command.slice(i + 2, end));
+        i = end + 1;
+      } else {
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(command, i);
+      if (end >= 0) {
+        out.push(command.slice(i + 1, end));
+        i = end + 1;
+      } else {
+        i = command.length;
+      }
+      continue;
+    }
+    i++;
+  }
+  return i;
+}
+
+function extractSubstitutions(command, out) {
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const end = command.indexOf("'", i + 1);
+      i = end < 0 ? command.length : end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i = scanDoubleQuoteSubstitutions(command, i, out);
+      continue;
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(command, i);
+      if (end >= 0) {
+        out.push(command.slice(i + 1, end));
+        i = end + 1;
+      } else {
+        i = command.length;
+      }
+      continue;
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      const end = findDollarParenEnd(command, i);
+      if (end >= 0) {
+        out.push(command.slice(i + 2, end));
+        i = end + 1;
+      } else {
+        i += 2;
+      }
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+function tokenizeShell(command) {
+  const tokens = [];
+  let word = '';
+  let wordStarted = false;
+  let quoted = false;
+  const flush = () => {
+    if (!wordStarted) return;
+    tokens.push({type: 'word', value: word, quoted});
+    word = '';
+    wordStarted = false;
+    quoted = false;
+  };
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === '\\') {
+      wordStarted = true;
+      if (i + 1 < command.length) {
+        const next = command[i + 1];
+        if (next === '\n') {
+          i += 2;
+          continue;
+        }
+        if (next === '\r' && command[i + 2] === '\n') {
+          i += 3;
+          continue;
+        }
+        word += next;
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      wordStarted = true;
+      quoted = true;
+      i++;
+      if (ch === "'") {
+        while (i < command.length && command[i] !== "'") {
+          word += command[i];
+          i++;
+        }
+        if (i < command.length) i++;
+      } else {
+        while (i < command.length) {
+          const inner = command[i];
+          if (inner === '\\') {
+            if (i + 1 < command.length) {
+              const next = command[i + 1];
+              if (next === '\n') {
+                i += 2;
+                continue;
+              }
+              if ('$`"\\'.includes(next)) {
+                word += next;
+                i += 2;
+                continue;
+              }
+            }
+            word += inner;
+            i++;
+            continue;
+          }
+          if (inner === '"') {
+            i++;
+            break;
+          }
+          if (inner === '$' && command[i + 1] === '(') {
+            const end = findDollarParenEnd(command, i);
+            if (end >= 0) {
+              word += '$()';
+              i = end + 1;
+              continue;
+            }
+          }
+          if (inner === '`') {
+            const end = findBacktickEnd(command, i);
+            if (end >= 0) {
+              word += '$()';
+              i = end + 1;
+              continue;
+            }
+          }
+          word += inner;
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      const end = findDollarParenEnd(command, i);
+      wordStarted = true;
+      quoted = true;
+      if (end >= 0) {
+        word += '$()';
+        i = end + 1;
+      } else {
+        word += '$';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(command, i);
+      wordStarted = true;
+      quoted = true;
+      if (end >= 0) {
+        word += '$()';
+        i = end + 1;
+      } else {
+        word += '`';
+        i++;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flush();
+      i++;
+      continue;
+    }
+    if (ch === '\n' || ch === ';') {
+      flush();
+      tokens.push({type: 'op', value: ';'});
+      i++;
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      flush();
+      tokens.push({type: 'op', value: ch});
+      i++;
+      continue;
+    }
+    if (ch === '&') {
+      if (command[i + 1] === '&') {
+        flush();
+        tokens.push({type: 'op', value: '&&'});
+        i += 2;
+        continue;
+      }
+      if (command[i + 1] === '>') {
+        if (/^\d+$/.test(word) && wordStarted) {
+          word = '';
+          wordStarted = false;
+          quoted = false;
+        } else {
+          flush();
+        }
+        if (command[i + 2] === '>') {
+          tokens.push({type: 'redir', value: '&>>'});
+          i += 3;
+        } else {
+          tokens.push({type: 'redir', value: '&>'});
+          i += 2;
+        }
+        continue;
+      }
+      flush();
+      tokens.push({type: 'op', value: '&'});
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      flush();
+      if (command[i + 1] === '|') {
+        tokens.push({type: 'op', value: '||'});
+        i += 2;
+      } else if (command[i + 1] === '&') {
+        tokens.push({type: 'op', value: '|'});
+        i += 2;
+      } else {
+        tokens.push({type: 'op', value: '|'});
+        i++;
+      }
+      continue;
+    }
+    if (ch === '>' || ch === '<') {
+      if (/^\d+$/.test(word) && wordStarted) {
+        word = '';
+        wordStarted = false;
+        quoted = false;
+      } else {
+        flush();
+      }
+      let op = ch;
+      if (ch === '>' && command[i + 1] === '>') {
+        op = '>>';
+        i += 2;
+      } else if (ch === '>' && command[i + 1] === '&') {
+        op = '>&';
+        i += 2;
+      } else if (ch === '<' && command[i + 1] === '<') {
+        if (command[i + 2] === '<') {
+          op = '<<<';
+          i += 3;
+        } else if (command[i + 2] === '-') {
+          op = '<<-';
+          i += 3;
+        } else {
+          op = '<<';
+          i += 2;
+        }
+      } else if (ch === '<' && command[i + 1] === '&') {
+        op = '<&';
+        i += 2;
+      } else if (ch === '<' && command[i + 1] === '>') {
+        op = '<>';
+        i += 2;
+      } else {
+        i++;
+      }
+      tokens.push({type: 'redir', value: op});
+      continue;
+    }
+    wordStarted = true;
+    word += ch;
+    i++;
+  }
+  flush();
+  return tokens;
+}
+
+function shellSegments(tokens) {
+  const segments = [];
+  let current = [];
+  const push = () => {
+    if (current.length) segments.push(current);
+    current = [];
+  };
+  for (const token of tokens) {
+    if (token.type === 'op') {
+      push();
+      continue;
+    }
+    if (token.type === 'word' && !token.quoted && (token.value === '{' || token.value === '}')) {
+      push();
+      continue;
+    }
+    current.push(token);
+  }
+  push();
+  return segments;
+}
+
+function commandWords(tokens) {
+  const words = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type === 'redir') {
+      i++;
+      continue;
+    }
+    if (tokens[i].type === 'word') words.push(tokens[i]);
+  }
+  return words;
+}
+
+function wrapperNextIndex(prog, words, index) {
+  let i = index + 1;
+  const value = j => words[j]?.value;
+  const atEnd = () => i >= words.length;
+  if (prog === 'env') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '-u' || w === '--unset' || w === '-C' || w === '--chdir' || w === '-S' || w === '--split-string') {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('--unset=') || w.startsWith('--chdir=') || w.startsWith('--split-string=')) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-u') && w.length > 2) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        if (/^-[a-zA-Z0-9]*[uC]$/.test(w)) {
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      break;
+    }
+    while (!atEnd() && isShellAssignment(words[i].value)) i++;
+    return i;
+  }
+  if (prog === 'command') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '--help') return null;
+      if (w.startsWith('-') && w !== '-') {
+        if (!w.startsWith('--') && /[vV]/.test(w)) return null;
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+  if (prog === 'exec') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '-a') {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+  if (prog === 'nohup') {
+    if (value(i) === '--') i++;
+    return i;
+  }
+  if (prog === 'nice') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '-n' || w === '--adjustment') {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('--adjustment=') || (w.startsWith('-n') && w.length > 2) || /^-\d+$/.test(w)) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+  if (prog === 'ionice') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '-p' || w === '--pid' || w.startsWith('--pid=') || (w.startsWith('-p') && w.length > 2)) {
+        return null;
+      }
+      if (w === '-c' || w === '--class' || w === '-n' || w === '--class-data') {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('--class=') || w.startsWith('--class-data=') ||
+          (w.startsWith('-c') && w.length > 2) || (w.startsWith('-n') && w.length > 2)) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+  if (prog === 'timeout') {
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (w === '-s' || w === '--signal' || w === '-k' || w === '--kill-after') {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('--signal=') || w.startsWith('--kill-after=') ||
+          (w.startsWith('-s') && w.length > 2) || (w.startsWith('-k') && w.length > 2)) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (!atEnd()) i++;
+    return i;
+  }
+  if (prog === 'xargs') {
+    const argOptions = new Set(['-a', '--arg-file', '-d', '--delimiter', '-E', '--eof', '-I', '--replace',
+      '-L', '--max-lines', '-n', '--max-args', '-P', '--max-procs', '-s', '--max-chars', '-J']);
+    while (!atEnd()) {
+      const w = value(i);
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (argOptions.has(w)) {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('--arg-file=') || w.startsWith('--delimiter=') || w.startsWith('--eof=') ||
+          w.startsWith('--replace=') || w.startsWith('--max-lines=') || w.startsWith('--max-args=') ||
+          w.startsWith('--max-procs=') || w.startsWith('--max-chars=')) {
+        i++;
+        continue;
+      }
+      if (w.startsWith('-') && w !== '-') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+  return index + 1;
+}
+
+function shellCommandArgument(words, index) {
+  const args = words.slice(index + 1).map(word => word.value);
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--') return null;
+    if (!arg.startsWith('-') || arg === '-') return null;
+    if (arg === '-o' || arg === '+o') {
+      i += 2;
+      continue;
+    }
+    if (arg === '--rcfile' || arg === '--init-file') {
+      i += 2;
+      continue;
+    }
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) {
+      return i + 1 < args.length ? args[i + 1] : null;
+    }
+    i++;
+  }
+  return null;
+}
+
+const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'nice', 'ionice', 'timeout', 'xargs']);
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash']);
+const SHELL_PREFIX_KEYWORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do']);
+
+function analyzeShellSegment(words, blocked, depth) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (isShellAssignment(word.value) || (!word.quoted && SHELL_PREFIX_KEYWORDS.has(word.value))) {
+      i++;
+      continue;
+    }
+    if (!word.quoted && word.value === 'time') {
+      i++;
+      while (i < words.length && words[i].value.startsWith('-')) i++;
+      continue;
+    }
+    const prog = normalizedProgram(word.value);
+    if (blocked.has(prog)) return prog;
+    if (SHELL_WRAPPERS.has(prog)) {
+      const next = wrapperNextIndex(prog, words, i);
+      if (next === null) return null;
+      i = next;
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(prog)) {
+      const commandString = shellCommandArgument(words, i);
+      if (commandString !== null) {
+        const found = analyzeShellCommand(commandString, blocked, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (prog === 'eval') {
+      const commandString = words.slice(i + 1).map(entry => entry.value).join(' ');
+      if (commandString.trim() !== '') {
+        const found = analyzeShellCommand(commandString, blocked, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function analyzeShellCommand(command, blocked, depth = 0) {
+  if (typeof command !== 'string' || command.trim() === '' || blocked.size === 0) return null;
+  if (depth > 32) return '<nesting-limit>';
+  const substitutions = extractSubstitutions(command, []);
+  for (const substitution of substitutions) {
+    const found = analyzeShellCommand(substitution, blocked, depth + 1);
+    if (found) return found;
+  }
+  const tokens = tokenizeShell(command);
+  for (const segment of shellSegments(tokens)) {
+    const words = commandWords(segment);
+    if (words.length === 0) continue;
+    const found = analyzeShellSegment(words, blocked, depth);
+    if (found) return found;
+  }
+  return null;
+}
+
+function shellPolicyDenialMessage(policy, program) {
+  const configured = policy.message.trim();
+  if (configured) return configured;
+  return 'Direct invocation of blocked shell program "' + program +
+    '" is denied by the configured shell policy; use the sanctioned alternative instead.';
+}
+
 export default {
   id: 'klipspringer',
   async setup(ctx) {
@@ -83,6 +798,18 @@ export default {
       })
       .filter(([slot, header]) => slot && header);
     const attributionVariable = slot => 'KLIP_ATTRIBUTION_' + slot.toUpperCase().replaceAll('-', '_');
+    const shellPolicy = shellPolicyFromEnvironment();
+    const shellBlockedPrograms = new Set(shellPolicy.blockedPrograms);
+    function blockedShellCommand(input) {
+      if (!shellBlockedPrograms.size || !input || input.action !== 'shell') return null;
+      const resources = Array.isArray(input.resources) ? input.resources : [];
+      for (const resource of resources) {
+        if (typeof resource !== 'string') continue;
+        const program = analyzeShellCommand(resource, shellBlockedPrograms);
+        if (program) return program;
+      }
+      return null;
+    }
     let questionRefused = false;
     const endpoint = process.env.KLIP_COLLECTOR_URL;
     const token = process.env.KLIP_COLLECTOR_TOKEN;
@@ -426,6 +1153,10 @@ export default {
     await ctx.shell.hook('create.before', async input => {
       await waitWhilePaused();
       if (arbiterMode) throw new Error('the arbiter is read-only and may not run shell commands');
+      if (typeof input?.command === 'string') {
+        const program = analyzeShellCommand(input.command, shellBlockedPrograms);
+        if (program) throw new Error(shellPolicyDenialMessage(shellPolicy, program));
+      }
       return emit('shell.create.before', input);
     });
     await ctx.permission.hook('evaluate', async input => {
@@ -445,7 +1176,11 @@ export default {
         await emit('permission.evaluate', input);
         return;
       }
-      if (input.effect === 'ask' && permissionWorkspaceRead(input)) {
+      const blockedProgram = blockedShellCommand(input);
+      if (blockedProgram) {
+        input.effect = 'deny';
+        input.message = shellPolicyDenialMessage(shellPolicy, blockedProgram);
+      } else if (input.effect === 'ask' && permissionWorkspaceRead(input)) {
         input.effect = 'allow';
         input.message = 'repository source read inside the route workspace';
       }
