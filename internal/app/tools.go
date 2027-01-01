@@ -66,18 +66,19 @@ type toolsIdentity struct {
 // (the one source that does advance during an input) and carry no srcSeq: they
 // are not the projection of a journal row.
 type toolsLog struct {
-	mu           sync.Mutex
-	leaf         string
-	path         string
-	livenessFile string
-	journal      payloadJournal
-	identity     toolsIdentity
-	every        time.Duration
-	now          func() time.Time
-	appendRow    func(string, any) error
-	calls        map[string]*toolCall
-	lastCall     string
-	failures     int
+	mu             sync.Mutex
+	leaf           string
+	path           string
+	livenessFile   string
+	journal        payloadJournal
+	identity       toolsIdentity
+	every          time.Duration
+	executionLimit time.Duration
+	now            func() time.Time
+	appendRow      func(string, any) error
+	calls          map[string]*toolCall
+	lastCall       string
+	failures       int
 }
 
 type toolCall struct {
@@ -148,7 +149,7 @@ func newToolsLog(leaf string, journal payloadJournal, identity toolsIdentity, ev
 	if every <= 0 {
 		every = toolsEvery
 	}
-	return &toolsLog{leaf: leaf, path: filepath.Join(leaf, "@tools"), livenessFile: "", journal: journal, identity: identity, every: every, now: time.Now, appendRow: appendAgentRow, calls: map[string]*toolCall{}}
+	return &toolsLog{leaf: leaf, path: filepath.Join(leaf, "@tools"), livenessFile: "", journal: journal, identity: identity, every: every, executionLimit: toolExecutionLimit(), now: time.Now, appendRow: appendAgentRow, calls: map[string]*toolCall{}}
 }
 
 // newToolsLogFile builds the storage-v2 writer: rows are appended to one local
@@ -161,7 +162,7 @@ func newToolsLogFile(path, livenessFile string, journal payloadJournal, identity
 	if every <= 0 {
 		every = toolsEvery
 	}
-	return &toolsLog{path: path, livenessFile: livenessFile, journal: journal, identity: identity, every: every, now: time.Now, appendRow: appendJSONL, calls: map[string]*toolCall{}}
+	return &toolsLog{path: path, livenessFile: livenessFile, journal: journal, identity: identity, every: every, executionLimit: toolExecutionLimit(), now: time.Now, appendRow: appendJSONL, calls: map[string]*toolCall{}}
 }
 
 // appendJSONL appends one row to a local telemetry file. The parent is opened as
@@ -501,6 +502,10 @@ func (t *toolsLog) ActiveCalls() []ActiveToolCall {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	calls := make([]ActiveToolCall, 0, len(t.calls))
+	now := time.Now
+	if t.now != nil {
+		now = t.now
+	}
 	for _, call := range t.calls {
 		if call == nil || call.ended || !call.startWritten || call.startedAt.IsZero() {
 			continue
@@ -509,10 +514,18 @@ func (t *toolsLog) ActiveCalls() []ActiveToolCall {
 		if !call.grownAt.IsZero() {
 			phase = "input"
 		}
-		calls = append(calls, ActiveToolCall{
+		if call.executing || (call.inputEnded && call.inputBytes != nil) {
+			phase = "run"
+		}
+		active := ActiveToolCall{
 			CallID: call.id, Tool: call.tool, Phase: phase,
 			TS: call.startedAt.UTC().Format(time.RFC3339Nano),
-		})
+		}
+		if age := now().Sub(call.startedAt); age > 0 {
+			ms := age.Milliseconds()
+			active.AgeMs = &ms
+		}
+		calls = append(calls, active)
 	}
 	return sortedActiveCalls(calls)
 }
@@ -1038,13 +1051,29 @@ func nestedMap(value map[string]any, key string) map[string]any {
 
 // toolOpenLimit bounds a tool call that has been opened but has not started
 // running. The model streams a call's arguments in one turn; a call still
-// waiting for them minutes later is a broken stream, not work. A call that is
-// executing is the tool's own business and is not bounded here.
+// waiting for them minutes later is a broken stream, not work.
 const toolOpenLimit = 3 * time.Minute
 
-// stalled reports a call whose arguments never finished. Waiting cannot
-// complete the step, and a wake cannot reach a turn that is blocked on the open
-// call, so the run has to stop and say which call it was.
+// toolExecuteLimit is the default hard bound for a tool call that was handed to
+// its tool and has not ended. A bounded execution is the difference between a
+// legitimate long suite and a wedged MCP server that leaves the model waiting
+// forever. It is configurable through KLIP_TOOL_EXEC_TIMEOUT for a deliberate
+// per-tool or per-state budget.
+const toolExecuteLimit = 2 * time.Hour
+
+func toolExecutionLimit() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("KLIP_TOOL_EXEC_TIMEOUT")); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return toolExecuteLimit
+}
+
+// stalled reports a call whose arguments never finished or whose execution
+// outlived the configured limit. Waiting cannot complete the step, and a wake
+// cannot reach a turn that is blocked on the call, so the run has to stop and
+// name which call it was.
 func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration, ok bool) {
 	if t == nil {
 		return "", "", 0, false
@@ -1055,15 +1084,30 @@ func (t *toolsLog) stalled(now time.Time) (tool, phase string, age time.Duration
 	// call the model abandoned when it chose another is not a broken stream, and
 	// the turn that followed it has moved on.
 	call := t.calls[t.lastCall]
-	if call == nil || call.ended || call.executing || call.startedAt.IsZero() {
+	if call == nil || call.ended || call.startedAt.IsZero() {
 		return "", "", 0, false
 	}
-	// Arguments that completed were handed to the tool: `tool.execute.before` is
-	// the usual sign, but a call whose input digest and size are recorded has
-	// already been submitted even when that event was not observed. The tool owns
-	// it from then on, and a suite may legitimately run for many minutes.
-	if call.inputEnded && call.inputBytes != nil {
-		return "", "", 0, false
+	// A call whose arguments completed was handed to the tool: it is bounded by
+	// the execution limit, not by argument silence. This includes a call whose
+	// before hook was lost but whose input digest/size was recorded by the
+	// session.tool.called frame.
+	if call.executing || (call.inputEnded && call.inputBytes != nil) {
+		started := call.execStarted
+		if started.IsZero() {
+			started = call.grownAt
+		}
+		if started.IsZero() {
+			started = call.startedAt
+		}
+		age = now.Sub(started)
+		limit := t.executionLimit
+		if limit <= 0 {
+			limit = toolExecuteLimit
+		}
+		if age < limit {
+			return "", "", 0, false
+		}
+		return call.tool, "run", age, true
 	}
 	// A command is not stalled while anything is streaming. Two clocks say so:
 	// the call's own argument growth, and the instance's progress record, which

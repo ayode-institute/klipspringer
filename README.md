@@ -640,6 +640,11 @@ appends them to the Sassaby leaf:
   `state/liveness.json` — the event stream publishes nothing while an input is
   being generated. Input and output bodies are never copied: sizes, digests,
   status and the tool's own one-line description are all a row may carry.
+  Open calls are surfaced with phase `start | input | run` and an age; a call
+  whose arguments never finish is bounded by a 3-minute open limit, and a call
+  executing in its tool is bounded by the tool execution budget
+  (2h default, `KLIP_TOOL_EXEC_TIMEOUT` override). Past that budget the run
+  stops naming the call instead of waiting forever.
 
 `--state-dir` and `--log-dir` override the derived issue paths; when absent,
 the defaults are `<storage-root>/<project>/<issue>/state` and

@@ -1198,6 +1198,10 @@ loop:
 			// before the next boundary, so it is not a stalled call.
 			if pausedSince.IsZero() {
 				if tool, phase, age, stalled := tools.stalled(now); stalled {
+					if phase == "run" {
+						return fmt.Errorf("tool call %q: executing for %s without completion (run phase); the tool is silent and the agent cannot continue past it",
+							tool, age.Round(time.Second))
+					}
 					return fmt.Errorf("tool call %q: no progress for %s (%s phase); the instance is silent and the agent cannot continue past it",
 						tool, age.Round(time.Second), phase)
 				}
