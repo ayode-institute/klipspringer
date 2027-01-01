@@ -38,6 +38,7 @@ type ActiveToolCall struct {
 	Tool   string `json:"tool,omitempty"`
 	Phase  string `json:"phase"`
 	TS     string `json:"ts,omitempty"`
+	AgeMs  *int64 `json:"ageMs,omitempty"`
 }
 
 // StatusReport is the current state of one Klipspringer instance: its identity,

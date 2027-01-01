@@ -881,3 +881,45 @@ func TestStalledSparesACallWhoseInputCompleted(t *testing.T) {
 		t.Fatal("a submitted call was reported as a broken stream")
 	}
 }
+
+// Executing calls are bounded by the configured tool execution limit. A call
+// that is still streaming arguments has its own silence window, while a call
+// already handed to its tool may run up to the execution budget and no longer.
+func TestStalledBoundsExecutingCallsByTheExecutionLimit(t *testing.T) {
+	now := time.Now()
+	bytes := int64(1076)
+	executing := &toolCall{id: "c", tool: "puppeteer_puku", startedAt: now.Add(-3 * time.Hour),
+		execStarted: now.Add(-2*time.Hour - time.Second), inputEnded: true, inputBytes: &bytes, executing: true}
+	log := &toolsLog{executionLimit: 2 * time.Hour, calls: map[string]*toolCall{"c": executing}, lastCall: "c"}
+	tool, phase, age, ok := log.stalled(now)
+	if !ok || tool != "puppeteer_puku" || phase != "run" || age < 2*time.Hour {
+		t.Fatalf("stalled = %q %q %v %v", tool, phase, age, ok)
+	}
+	// Inside the execution budget a long suite is legitimate work.
+	executing.execStarted = now.Add(-35 * time.Minute)
+	if _, _, _, ok := log.stalled(now); ok {
+		t.Fatal("a tool inside its execution budget was reported as stalled")
+	}
+	// A submitted call whose before hook was lost is still bounded by the
+	// execution limit once the session.tool.called identity recorded its input.
+	submitted := &toolCall{id: "c", tool: "api-check_run_specs", startedAt: now.Add(-3 * time.Hour),
+		inputEnded: true, inputBytes: &bytes}
+	log.calls = map[string]*toolCall{"c": submitted}
+	if _, phase, _, ok := log.stalled(now); !ok || phase != "run" {
+		t.Fatalf("a submitted call beyond the limit = %q %v", phase, ok)
+	}
+}
+
+// ActiveCalls exposes the executing phase and the call's age so status and
+// diagnostics can distinguish a long legitimate tool from a wedged one.
+func TestActiveCallsReportsExecutingPhaseAndAge(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	log := &toolsLog{now: func() time.Time { return now }, calls: map[string]*toolCall{
+		"c1": {id: "c1", tool: "shell", startedAt: now.Add(-90 * time.Second), grownAt: now.Add(-80 * time.Second),
+			execStarted: now.Add(-70 * time.Second), startWritten: true, inputEnded: true, executing: true},
+	}}
+	calls := log.ActiveCalls()
+	if len(calls) != 1 || calls[0].Phase != "run" || calls[0].AgeMs == nil || *calls[0].AgeMs != 90000 {
+		t.Fatalf("active calls = %+v", calls)
+	}
+}
