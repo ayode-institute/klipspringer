@@ -13,10 +13,12 @@ import (
 )
 
 // gatewayClaimWait bounds the wait for a draining instance to release the
-// leaf's live claim. The previous step's gateway holds it until it exits, which
-// is a matter of seconds; a claim still held after this is a live instance, and
+// leaf's live claim. The previous step's gateway holds it until it exits; a
+// graceful Klipspringer teardown can spend up to 25 seconds draining its own
+// tree, and a dead holder's claim is reclaimed with process identity proof. A
+// claim still refused after this bounded wait belongs to a live instance, and
 // the step must not start over it.
-const gatewayClaimWait = 15 * time.Second
+const gatewayClaimWait = 60 * time.Second
 
 // gatewayAttempt is one start of the gateway: enough of the process to ask what
 // it wrote to stderr, which is how a refused claim is recognized.
@@ -43,6 +45,13 @@ func startGateway(ctx context.Context, wait, pause time.Duration, start func() (
 		}
 		if ctx.Err() != nil || !claimRefused(attempt.Prefix("stderr")) || time.Now().After(deadline) {
 			return nil, nil, readyErr
+		}
+		// The attempt that refused the claim must not linger beside its
+		// replacement. Stop it (identity-checked) before starting the next one.
+		if stopper, ok := attempt.(interface{ Stop(context.Context) error }); ok {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = stopper.Stop(stopCtx)
+			cancel()
 		}
 		select {
 		case <-ctx.Done():

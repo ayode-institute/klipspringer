@@ -40,12 +40,13 @@ type shellPolicy struct {
 // shellLimitsDocument is the closed version-1 server-limits shape this runtime
 // reads. Unknown fields are refused rather than silently ignored.
 type shellLimitsDocument struct {
-	Version     int                 `json:"version"`
-	Host        json.RawMessage     `json:"host,omitempty"`
-	Step        json.RawMessage     `json:"step,omitempty"`
-	GoCheck     json.RawMessage     `json:"goCheck,omitempty"`
-	Concurrency json.RawMessage     `json:"concurrency,omitempty"`
-	Shell       *shellLimitsSection `json:"shell"`
+	Version         int                 `json:"version"`
+	Host            json.RawMessage     `json:"host,omitempty"`
+	Step            json.RawMessage     `json:"step,omitempty"`
+	WorkloadCGroups json.RawMessage     `json:"workloadCGroups,omitempty"`
+	GoCheck         json.RawMessage     `json:"goCheck,omitempty"`
+	Concurrency     json.RawMessage     `json:"concurrency,omitempty"`
+	Shell           *shellLimitsSection `json:"shell"`
 }
 
 type shellLimitsSection struct {

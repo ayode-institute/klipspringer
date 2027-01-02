@@ -83,6 +83,10 @@ func TestLoadShellPolicyAcceptsSharedServerLimitsDocument(t *testing.T) {
 	  "version": 1,
 	  "host": {"cgroup": {"memoryHigh": "40G", "memoryMax": "48G", "memorySwapMax": "8G"}, "minAvailableMemory": "12G"},
 	  "step": {"cgroup": {"memoryHigh": "5G", "memoryMax": "7G"}, "builder": {"memoryHigh": "8G", "memoryMax": "12G"}},
+	  "workloadCGroups": {
+	    "default": {"memoryHigh": "5G", "memoryMax": "7G", "memorySwapMax": "1G", "cpuQuotaPercent": 400, "tasksMax": 512},
+	    "builder": {"memoryHigh": "8G", "memoryMax": "12G", "memorySwapMax": "2G", "cpuQuotaPercent": 400, "tasksMax": 512}
+	  },
 	  "goCheck": {"gomaxprocs": 4, "packageParallelism": 4},
 	  "shell": {"blockedPrograms": ["go", "govulncheck"], "message": "use run_go_check"},
 	  "concurrency": {"maxActiveRoutes": 8, "maxHeavySteps": 4}

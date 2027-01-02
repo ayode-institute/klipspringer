@@ -68,6 +68,38 @@ func TestStartGatewayRetriesARefusedClaim(t *testing.T) {
 
 // The predicate is the gateway's own words, so it must match them and little
 // else.
+type stopRecordingGateway struct {
+	fakeGateway
+	stops int
+}
+
+func (g *stopRecordingGateway) Stop(context.Context) error {
+	g.stops++
+	return nil
+}
+
+// A refused attempt is stopped (identity-checked) before the retry starts a
+// replacement process, so a failed attempt cannot linger beside it.
+func TestStartGatewayStopsARefusedAttemptBeforeRetrying(t *testing.T) {
+	attempt := &stopRecordingGateway{fakeGateway: fakeGateway{stderr: "blesbok: agent-log: live claim refused: held\n"}}
+	attempts := 0
+	_, _, err := startGateway(context.Background(), 500*time.Millisecond, time.Millisecond,
+		func() (gatewayAttempt, error) { return attempt, nil },
+		func(gatewayAttempt) (any, error) {
+			attempts++
+			if attempts < 2 {
+				return nil, errors.New("the gateway exited before it was ready")
+			}
+			return "ready", nil
+		})
+	if err != nil || attempts != 2 {
+		t.Fatalf("startGateway = %v after %d attempts", err, attempts)
+	}
+	if attempt.stops != 1 {
+		t.Fatalf("refused attempt stops = %d, want 1", attempt.stops)
+	}
+}
+
 func TestClaimRefused(t *testing.T) {
 	if !claimRefused([]byte("blesbok: agent-log: live claim refused: /x is held by a live instance\n")) {
 		t.Fatal("a refused claim was not recognized")
