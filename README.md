@@ -389,7 +389,7 @@ Klipspringer has no general user-level launch configuration file. One launch is 
 
 Running the CLI exits `0` for `--help`/`--config` help, `2` for invalid arguments, an invalid `run --run-config` envelope, `env` with an invalid run configuration, or guardian misuse, and `1` for operation/runtime failures. The parser still registers a retired `validate-launch-spec` operation with no handler, which exits `1`.
 
-It also reads the optional operator limits file `$HOME/.config/server-limits.json` when present. The full shared operator document may also carry `host`, `step`, `goCheck` and `concurrency` sections owned by other components; Klipspringer reads and validates its `shell` section, while unknown top-level fields are still refused:
+It also reads the optional operator limits file `$HOME/.config/server-limits.json` when present. The full shared operator document may also carry `host`, `step`, `workloadCGroups`, `goCheck` and `concurrency` sections owned by other components; Klipspringer reads and validates its `shell` section, while unknown top-level fields are still refused:
 
 ```json
 {

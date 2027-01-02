@@ -252,6 +252,19 @@ func runMCPAllowlist(ctx context.Context, a cli.Args, cfg map[string]any, role s
 }
 
 func Run(ctx context.Context, a cli.Args) (result error) {
+	// Watch the declared parent from the earliest point of setup: a run whose
+	// launcher died must not keep its gateway claim or owned tree alive through a
+	// slow MCP build or session start.
+	if a.Int("parent_pid") != 0 {
+		parent, parentErr := owned.ReadIdentity(int(a.Int("parent_pid")))
+		if parentErr != nil {
+			return parentErr
+		}
+		watched, cancelWatch := context.WithCancel(ctx)
+		defer cancelWatch()
+		ctx = watched
+		go watchLaunchParent(ctx, cancelWatch, parent, 200*time.Millisecond)
+	}
 	reviewID, reviewSegmentID, bindingError := reviewBinding(a)
 	if bindingError != nil {
 		return bindingError
@@ -778,6 +791,21 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 	if e != nil || te != nil || int(gatewayPID) != gatewayIdentity.PID || gatewayTicks != gatewayIdentity.TicksSinceBoot || !gatewayIdentity.Matches() {
 		return ErrOperation
 	}
+	// Release the gateway's agent-log claim as soon as the run context ends.
+	// The normal teardown below drains the agent session before stopping the
+	// owned processes, which can take tens of seconds; the next step's gateway
+	// must not wait behind that drain for the issue's claim.
+	gatewayStopDone := make(chan struct{})
+	defer close(gatewayStopDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = gatewayProcess.Stop(stopCtx)
+			cancel()
+		case <-gatewayStopDone:
+		}
+	}()
 	gatewayURL, e := stringField(gateway, "url")
 	if e != nil {
 		return e
@@ -1150,13 +1178,6 @@ func Run(ctx context.Context, a cli.Args) (result error) {
 			return e
 		}
 	}
-	var launchParent owned.Identity
-	if a.Int("parent_pid") != 0 {
-		launchParent, e = owned.ReadIdentity(int(a.Int("parent_pid")))
-		if e != nil {
-			return e
-		}
-	}
 	started := time.Now()
 	var pausedSince time.Time
 	var pausedTotal time.Duration
@@ -1178,9 +1199,6 @@ loop:
 			} else if !pausedSince.IsZero() {
 				pausedTotal += now.Sub(pausedSince)
 				pausedSince = time.Time{}
-			}
-			if launchParent.PID != 0 && !launchParent.Alive() {
-				break loop
 			}
 			if a.Float("duration") != 0 && activeElapsed(now, started, pausedSince, pausedTotal).Seconds() >= a.Float("duration") {
 				break loop
